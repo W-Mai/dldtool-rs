@@ -1,0 +1,20 @@
+[package]
+name = "dldtool-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "BES dldtool protocol layer: packet codec, checksum, CRC32, state machine, boot_struct, programmer parser"
+
+[dependencies]
+async-trait = "0.1"
+crc32fast = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+
+[features]
+default = ["std"]
+std = []
+no_std = []

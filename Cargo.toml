@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dldtool-core",
+    "crates/dldtool-transport",
+    "crates/dldtool-cli",
+    "crates/dldtool-wasm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/W-Mai/dldtool-rs"

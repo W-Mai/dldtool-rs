@@ -1,0 +1,25 @@
+[package]
+name = "dldtool-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "BES dldtool command-line interface and TOML task runner"
+
+[[bin]]
+name = "bes-dldtool"
+path = "src/main.rs"
+
+[dependencies]
+dldtool-core = { path = "../dldtool-core" }
+dldtool-transport = { path = "../dldtool-transport" }
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+[dev-dependencies]
+libc = "0.2"
