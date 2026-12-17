@@ -1,0 +1,251 @@
+use crate::cli::Options;
+use anyhow::{Context, Result, bail, ensure};
+use dldtool_core::{DldCommand as C, DualChipMode};
+
+pub fn number(s: &str) -> Result<u32> {
+    let s = s.trim();
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16)
+    } else {
+        s.parse()
+    }
+    .with_context(|| format!("invalid unsigned 32-bit number: {s}"))
+}
+pub fn pair(s: &str) -> Result<(u32, u32)> {
+    let (a, b) = s.split_once('/').context("expected A/B")?;
+    Ok((number(a)?, number(b)?))
+}
+pub fn image(s: &str, security: bool) -> Result<C> {
+    let (addr, rest) = s
+        .split_once(':')
+        .context("expected ADDR:FILE[,chip=N][,magic=N][,remap=N][,remap-both]")?;
+    let addr = number(addr)?;
+    let mut fields = rest.split(',');
+    let file = fields.next().unwrap();
+    ensure!(!file.is_empty(), "image path is empty");
+    let (mut chip, mut magic, mut remap, mut both) = (None, None, None, false);
+    for field in fields {
+        if let Some(v) = field.strip_prefix("chip=") {
+            ensure!(chip.is_none(), "duplicate chip");
+            chip = Some(number(v)?.try_into()?);
+        } else if let Some(v) = field.strip_prefix("magic=") {
+            ensure!(magic.is_none(), "duplicate magic");
+            magic = Some(number(v)?);
+        } else if let Some(v) = field.strip_prefix("remap=") {
+            ensure!(remap.is_none(), "duplicate remap");
+            remap = Some(number(v)?);
+        } else if field == "remap-both" {
+            both = true;
+        } else {
+            bail!("unknown image option: {field}");
+        }
+    }
+    ensure!(
+        !security || (magic.is_none() && remap.is_none() && !both),
+        "security images do not accept remap/magic options"
+    );
+    Ok(if security {
+        C::SecBurn {
+            addr,
+            file: file.into(),
+            chip,
+        }
+    } else {
+        C::Burn {
+            addr,
+            file: file.into(),
+            chip,
+            magic,
+            remap,
+            remap_both: both,
+        }
+    })
+}
+pub fn validate(c: &C) -> Result<()> {
+    match c {
+        C::Burn {
+            chip,
+            remap,
+            remap_both,
+            ..
+        }
+        | C::BurnBytes {
+            chip,
+            remap,
+            remap_both,
+            ..
+        } => {
+            ensure!(chip.is_none_or(|n| n <= 1), "chip must be 0 or 1");
+            ensure!(!remap_both || remap.is_some(), "remap-both requires remap");
+        }
+        C::EraseSector { addr, len, chip } | C::SecErase { addr, len, chip } => {
+            ensure!(
+                *len > 0 && addr.checked_add(len - 1).is_some(),
+                "empty or overflowing range"
+            );
+            ensure!(chip.is_none_or(|n| n <= 1), "chip must be 0 or 1");
+        }
+        C::EraseChip { chip } | C::SecBurn { chip, .. } | C::SecBurnBytes { chip, .. } => {
+            ensure!(chip.is_none_or(|n| n <= 1), "chip must be 0 or 1")
+        }
+        C::SetDualChip { chip, .. } => ensure!(*chip <= 1, "chip must be 0 or 1"),
+        C::SecLock { addr, len } => ensure!(
+            *len > 0 && addr.checked_add(len - 1).is_some(),
+            "empty or overflowing range"
+        ),
+        _ => {}
+    }
+    Ok(())
+}
+pub fn operation_queue(
+    args: &[String],
+    legacy: Option<u8>,
+    options: &mut Options,
+) -> Result<Vec<C>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let (mut addr, mut magic, mut remap, mut both, mut chip) = (None, None, None, false, None);
+    while i < args.len() {
+        let flag = args[i].as_str();
+        i += 1;
+        let mut value = || -> Result<&str> {
+            let v = args
+                .get(i)
+                .with_context(|| format!("missing value for {flag}"))?;
+            i += 1;
+            Ok(v)
+        };
+        match flag {
+            "--burn" | "--sec-burn" => {
+                let mut command = image(value()?, flag == "--sec-burn")?;
+                match &mut command {
+                    C::Burn { chip: selected, .. } | C::SecBurn { chip: selected, .. } => {
+                        *selected = selected.or(chip);
+                    }
+                    _ => unreachable!(),
+                }
+                out.push(command);
+            }
+            "--erase-sector" | "-e" | "--sec-erase" | "--sec-lock" | "--sec-magic" => {
+                let (a, b) = pair(value()?)?;
+                out.push(match flag {
+                    "--sec-erase" => C::SecErase {
+                        addr: a,
+                        len: b,
+                        chip,
+                    },
+                    "--sec-lock" => C::SecLock { addr: a, len: b },
+                    "--sec-magic" => C::SecMagic { addr: a, value: b },
+                    _ => C::EraseSector {
+                        addr: a,
+                        len: b,
+                        chip,
+                    },
+                });
+            }
+            "--erase-chip" => out.push(C::EraseChip { chip }),
+            "--read32" | "--u4" => out.push(C::Read32 {
+                addr: number(value()?)?,
+            }),
+            "--write32" | "--w4" | "--update32" => {
+                let parts = value()?
+                    .split('/')
+                    .map(number)
+                    .collect::<Result<Vec<_>>>()?;
+                out.push(match parts.as_slice() {
+                    [addr, value] if flag != "--update32" => C::Write32 {
+                        addr: *addr,
+                        value: *value,
+                    },
+                    [addr, value, mask] => C::Update32 {
+                        addr: *addr,
+                        value: *value,
+                        mask: *mask,
+                    },
+                    _ => bail!("expected address/value[/mask]"),
+                });
+            }
+            "--efuse-read" => out.push(C::EfuseRead {
+                page: number(value()?)?.try_into()?,
+            }),
+            "--efuse-write" => {
+                let (p, v) = pair(value()?)?;
+                out.push(C::EfuseWrite {
+                    page: p.try_into()?,
+                    value: v.try_into()?,
+                });
+            }
+            "--set-dual-chip" => {
+                let v = number(value()?)?;
+                let mode = DualChipMode::from_u8(v.try_into()?).context("mode must be 0,1 or 2")?;
+                out.push(C::SetDualChip {
+                    chip: chip.unwrap_or(0),
+                    mode,
+                });
+            }
+            "--chip" => chip = Some(number(value()?)?.try_into()?),
+            "--reboot" => out.push(C::Reboot),
+            "--shutdown" => out.push(C::Shutdown),
+            "--ramrun" => out.push(C::Ramrun),
+            "--baud" => options.baud = Some(number(value()?)?),
+            "--pgm-rate" => options.pgm_rate = Some(number(value()?)?),
+            "--sector-size-kib" => options.sector_size_kib = Some(number(value()?)?),
+            "--retry" => options.retry = Some(number(value()?)?),
+            "--no-retry" => options.no_retry = true,
+            "--no-sync" | "-b" => options.no_sync = true,
+            "--no-shutdown" => options.no_shutdown = true,
+            "--dry-run" => options.dry_run = true,
+            "--yes" => options.yes = true,
+            "--verbose" | "-v" => options.verbose = true,
+            "--addr" if legacy.is_some() => {
+                ensure!(addr.is_none(), "unconsumed --addr");
+                addr = Some(number(value()?)?);
+            }
+            "-M" if legacy.is_some() => magic = Some(dldtool_core::BOOT_MAGIC_NUMBER),
+            "--auto-magic" if legacy.is_some() => magic = Some(number(value()?)?),
+            "--remap" | "--remap-both" if legacy.is_some() => {
+                remap = Some(number(value()?)?);
+                both = flag == "--remap-both";
+            }
+            _ if legacy.is_some() && !flag.starts_with('-') => {
+                let address = addr
+                    .take()
+                    .context("legacy file requires explicit --addr")?;
+                if legacy == Some(4) {
+                    ensure!(
+                        magic.is_none() && remap.is_none(),
+                        "security image cannot use flash modifiers"
+                    );
+                    out.push(C::SecBurn {
+                        addr: address,
+                        file: flag.into(),
+                        chip,
+                    });
+                } else {
+                    out.push(C::Burn {
+                        addr: address,
+                        file: flag.into(),
+                        chip,
+                        magic: magic.take(),
+                        remap: remap.take(),
+                        remap_both: both,
+                    });
+                    both = false;
+                }
+            }
+            _ => bail!("unknown or unsupported operation: {flag}"),
+        }
+    }
+    ensure!(
+        addr.is_none() && magic.is_none() && remap.is_none(),
+        "unconsumed image modifier"
+    );
+    if out.is_empty() {
+        match legacy {
+            Some(3) => out.push(C::EraseChip { chip }),
+            Some(6) => out.push(C::Ramrun),
+            _ => {}
+        }
+    }
+    Ok(out)
+}

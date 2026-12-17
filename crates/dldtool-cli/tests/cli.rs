@@ -1,0 +1,180 @@
+use clap::Parser;
+use dldtool_cli::{cli::Cli, queue::number, task};
+use dldtool_core::DldCommand as C;
+use std::{path::Path, process::Command};
+fn compile(args: &[&str]) -> anyhow::Result<dldtool_cli::cli::Job> {
+    Cli::try_parse_from(std::iter::once("bes-dldtool").chain(args.iter().copied()))?.compile()
+}
+#[test]
+fn declarative_run_legacy_and_task_burn_have_parity() {
+    let a = compile(&["burn", "COM3", "pgm.bin", "--image", "0x1000:fw.bin"]).unwrap();
+    let b = compile(&["run", "COM3", "pgm.bin", "--burn", "0x1000:fw.bin"]).unwrap();
+    let c = compile(&[
+        "legacy", "1", "COM3", "pgm.bin", "--addr", "0x1000", "fw.bin",
+    ])
+    .unwrap();
+    assert_eq!(a.commands, b.commands);
+    assert_eq!(a.commands, c.commands);
+    let text = "[device]\nprogrammer='pgm.bin'\n[[task]]\nname='flash'\n[[task.ops]]\nkind='burn'\naddr='0x1000'\nfile='fw.bin'\n";
+    let (_, d, _) = task::parse(text, "flash", Path::new("")).unwrap();
+    assert_eq!(a.commands, d);
+}
+#[test]
+fn run_preserves_mixed_order_and_global_options() {
+    let job = compile(&[
+        "run",
+        "COM3",
+        "pgm.bin",
+        "--write32",
+        "16/5",
+        "--read32",
+        "16",
+        "--write32",
+        "16/9",
+        "--pgm-rate",
+        "2000000",
+        "--no-shutdown",
+    ])
+    .unwrap();
+    assert_eq!(
+        job.commands,
+        [
+            C::Write32 { addr: 16, value: 5 },
+            C::Read32 { addr: 16 },
+            C::Write32 { addr: 16, value: 9 }
+        ]
+    );
+    assert_eq!(job.options.pgm_rate, Some(2_000_000));
+    assert!(job.options.no_shutdown);
+}
+#[test]
+fn chip_scope_and_task_option_precedence() {
+    let job = compile(&[
+        "run",
+        "COM3",
+        "p",
+        "--chip",
+        "1",
+        "--burn",
+        "16:f",
+        "--sec-burn",
+        "0:s,chip=0",
+    ])
+    .unwrap();
+    assert!(matches!(job.commands[0], C::Burn { chip: Some(1), .. }));
+    assert!(matches!(job.commands[1], C::SecBurn { chip: Some(0), .. }));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tasks.toml");
+    let job = compile(&[
+        "--pgm-rate",
+        "115200",
+        "task",
+        "COM3",
+        "flash",
+        "--file",
+        path.to_str().unwrap(),
+    ])
+    .unwrap();
+    assert_eq!(job.options.pgm_rate, Some(115200));
+    assert_eq!(job.options.sector_size_kib, Some(4));
+}
+
+#[test]
+fn malformed_numbers_options_and_overflows_fail() {
+    for bad in ["nope", "-1", "0x", "4294967296"] {
+        assert!(number(bad).is_err());
+    }
+    for args in [
+        vec!["run", "COM3", "p", "--read32"],
+        vec!["run", "COM3", "p", "--unknown"],
+        vec!["efuse-write", "COM3", "p", "--write", "256/1"],
+        vec!["efuse-write", "COM3", "p", "--write", "1/65536"],
+        vec!["burn", "COM3", "p", "--image", "0x10:"],
+        vec!["burn", "COM3", "p", "--image", "16:f,remap-both"],
+        vec!["legacy", "1", "COM3", "p", "--addr", "1"],
+        vec!["legacy", "1", "COM3", "p", "fw.bin"],
+        vec!["--sector-size-kib", "3", "ramrun", "COM3", "p"],
+    ] {
+        assert!(compile(&args).is_err(), "{args:?}");
+    }
+}
+#[test]
+fn task_paths_and_strict_schema() {
+    let text = "[device]\nprogrammer='pgm.bin'\npgm_rate=2000000\n[[task]]\nname='flash'\n[[task.ops]]\nkind='burn'\naddr=4096\nfile='fw.bin'\n";
+    let (pgm, cmds, config) = task::parse(text, "flash", Path::new("nested")).unwrap();
+    assert_eq!(pgm, Path::new("nested/pgm.bin"));
+    assert_eq!(config.pgm_rate, Some(2000000));
+    assert!(matches!(&cmds[0],C::Burn{file,..} if file==Path::new("nested/fw.bin")));
+    assert!(
+        task::parse(
+            &text.replace("addr=4096", "addr='oops'"),
+            "flash",
+            Path::new("")
+        )
+        .is_err()
+    );
+    assert!(
+        task::parse(
+            &text.replace("addr=4096", "addr=4096\ntyop=1"),
+            "flash",
+            Path::new("")
+        )
+        .is_err()
+    );
+    assert!(
+        task::parse(
+            &format!("{text}\n[[task]]\nname='flash'\nops=[]"),
+            "flash",
+            Path::new("")
+        )
+        .is_err()
+    );
+}
+#[test]
+fn all_declarative_modes_compile() {
+    for tail in [
+        vec!["erase-chip"],
+        vec!["erase-sector", "--range", "4096/4096"],
+        vec!["sec-burn", "--image", "0:sec.bin"],
+        vec!["sec-erase", "--range", "0/4096"],
+        vec!["ramrun", "--read32", "16"],
+        vec!["efuse-read", "--page", "1"],
+        vec!["efuse-write", "--write", "1/2"],
+    ] {
+        let mut args = vec![tail[0], "COM3", "pgm.bin"];
+        args.extend_from_slice(&tail[1..]);
+        assert!(compile(&args).is_ok(), "{args:?}");
+    }
+}
+#[test]
+fn executable_dry_run_and_irreversible_guard_do_not_open_port() {
+    let bin = env!("CARGO_BIN_EXE_bes-dldtool");
+    let out = Command::new(bin)
+        .args([
+            "--dry-run",
+            "run",
+            "/missing-port",
+            "missing.bin",
+            "--read32",
+            "0x20",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Read32 { addr: 32 }"));
+    let out = Command::new(bin)
+        .args([
+            "efuse-write",
+            "/missing-port",
+            "missing.bin",
+            "--write",
+            "1/2",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("requires --yes"));
+}

@@ -1,0 +1,15 @@
+[device]
+programmer = "programmer.bin"
+pgm_rate = 2000000
+sector_size_kib = 4
+
+[[task]]
+name = "flash"
+
+[[task.ops]]
+kind = "burn"
+addr = "0x10040000"
+file = "firmware.bin"
+
+[[task.ops]]
+kind = "reboot"
