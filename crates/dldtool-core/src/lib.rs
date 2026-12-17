@@ -2,6 +2,15 @@
 
 pub mod boot_struct;
 pub mod checksum;
+pub mod command;
+pub mod context;
+pub mod protocol;
+pub mod state;
+pub mod transport;
+pub use command::{DldCommand, DualChipMode};
+pub use context::{CancellationToken, CommandResult, DldContext};
+pub use protocol::CommState;
+pub use transport::Transport;
 pub mod efuse_cmd;
 pub mod error;
 pub mod flash_cmd;
@@ -13,7 +22,7 @@ pub mod sys_cmd;
 
 pub use boot_struct::{
     BOOT_HASH_TYPE_MD5, BOOT_HASH_TYPE_SHA256, BOOT_KEY_TYPE_ECDSA192, BOOT_KEY_TYPE_ECDSA256,
-    BOOT_KEY_TYPE_ED25519, BOOT_KEY_TYPE_RSA2048, BOOT_MAGIC_NUMBER, BOOT_NON_PROGRAMMER_MAGIC,
+    BOOT_KEY_TYPE_RSA2048, BOOT_MAGIC_NUMBER, BOOT_NON_PROGRAMMER_MAGIC,
     BOOT_STRUCT_FLAG_SECURE_BOOT, BOOT_STRUCT_V1_SIGN_LEN, BOOT_STRUCT_V1_SIGN_OFFSET,
     BOOT_STRUCT_V3_SIGN_LEN, BOOT_STRUCT_V3_SIGN_OFFSET, BOOT_STRUCT_V4_SIGN_LEN,
     BOOT_STRUCT_V4_SIGN_OFFSET, BOOT_STRUCT_V4_SIZE, BootHdr, BootHdrV1, BootHdrV2, BootStruct,
@@ -28,16 +37,16 @@ pub use flash_cmd::{
     FlashCmd, flash_cmd_burn_data_payload, flash_cmd_disable_remap_payload,
     flash_cmd_enable_remap_payload, flash_cmd_erase_chip_by_addr_payload,
     flash_cmd_erase_chip_payload, flash_cmd_erase_sector_payload, flash_cmd_sec_reg_burn_payload,
-    flash_cmd_sec_reg_erase_payload, flash_cmd_sec_reg_lock_payload, flash_cmd_sec_reg_read_payload,
-    flash_cmd_set_dual_chip_payload,
+    flash_cmd_sec_reg_erase_payload, flash_cmd_sec_reg_lock_payload,
+    flash_cmd_sec_reg_read_payload, flash_cmd_set_dual_chip_payload,
 };
 pub use mem_cmd::{
     MemOper, MemOperType, mem_bulk_read_payload, mem_read_payload, mem_write32_payload,
 };
 pub use msg_type::MsgType;
 pub use packet::{
-    HEADER_SIZE, MAX_PACKET_SIZE, MAX_PAYLOAD_LEN, MAX_TOOL_MSG_DATA_LEN, MIN_PACKET_SIZE,
-    Message, MsgHdr, PREFIX_CHAR, Packet, PacketReader, ParseState,
+    HEADER_SIZE, MAX_PACKET_SIZE, MAX_PAYLOAD_LEN, MAX_TOOL_MSG_DATA_LEN, MIN_PACKET_SIZE, Message,
+    MsgHdr, PREFIX_CHAR, Packet, PacketReader, ParseState,
 };
 pub use programmer::{ProgrammerBin, ProgrammerError};
 pub use sys_cmd::{

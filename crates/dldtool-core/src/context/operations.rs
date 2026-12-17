@@ -1,0 +1,358 @@
+use super::{CommandResult, DldContext};
+use crate::flash_cmd::*;
+use crate::protocol::{CommState, burn_data_timeout_ms};
+use crate::{
+    DldCommand, DldError, DualChipMode, ErrCode, MsgType, ProgrammerBin, SysCmd, Transport,
+};
+
+fn range(addr: u32, len: usize) -> Result<u32, DldError> {
+    let len = u32::try_from(len).map_err(|_| DldError::Protocol("range exceeds 32 bits".into()))?;
+    if len == 0 || addr.checked_add(len - 1).is_none() {
+        return Err(DldError::Protocol(
+            "empty or overflowing address range".into(),
+        ));
+    }
+    Ok(len)
+}
+
+impl<T: Transport> DldContext<T> {
+    pub async fn programmer_config(&mut self) -> Result<Vec<u8>, DldError> {
+        self.request(
+            CommState::CmdSend,
+            MsgType::FlashCmd,
+            &[FlashCmd::GetFlashCtrlInfo as u8],
+        )
+        .await
+    }
+    pub async fn sys_cmd_set_dld_rate(&mut self, rate: u32) -> Result<(), DldError> {
+        if rate == 0 {
+            return Err(DldError::Protocol("baud rate must be positive".into()));
+        }
+        self.send_packet_and_ack(MsgType::Sys, &crate::sys_cmd_set_dld_rate_payload(rate))
+            .await?;
+        self.transport.set_baud_rate(rate).await
+    }
+    pub async fn sys_cmd_reboot(&mut self) -> Result<(), DldError> {
+        self.send_packet_and_ack(MsgType::Sys, &[SysCmd::Reboot as u8])
+            .await
+    }
+    pub async fn sys_cmd_shutdown(&mut self) -> Result<(), DldError> {
+        self.send_packet_and_ack(MsgType::Sys, &[SysCmd::Shutdown as u8])
+            .await
+    }
+    pub async fn set_dual_chip(&mut self, chip: u8, mode: DualChipMode) -> Result<(), DldError> {
+        if chip > 1 {
+            return Err(DldError::Protocol("chip index must be 0 or 1".into()));
+        }
+        let (flash, sec) = mode.flags();
+        self.send_packet_and_ack(
+            MsgType::FlashCmd,
+            &flash_cmd_set_dual_chip_payload(chip, flash, sec),
+        )
+        .await?;
+        self.current_chip = Some(chip);
+        self.current_dual_mode = Some(mode);
+        Ok(())
+    }
+    async fn select_chip(&mut self, chip: Option<u8>, security: bool) -> Result<(), DldError> {
+        if let Some(chip) = chip {
+            let mode = if security {
+                DualChipMode::FlashAndSecReg
+            } else {
+                self.current_dual_mode.unwrap_or(DualChipMode::Flash)
+            };
+            if self.current_chip != Some(chip) || self.current_dual_mode != Some(mode) {
+                self.set_dual_chip(chip, mode).await?;
+            }
+        }
+        Ok(())
+    }
+    pub async fn erase_sector(&mut self, addr: u32, len: u32) -> Result<(), DldError> {
+        range(addr, len as usize)?;
+        self.request(
+            CommState::EraseSector,
+            MsgType::FlashCmd,
+            &flash_cmd_erase_sector_payload(addr, len),
+        )
+        .await?;
+        Ok(())
+    }
+    pub async fn erase_chip(&mut self) -> Result<(), DldError> {
+        self.request(
+            CommState::EraseChip,
+            MsgType::FlashCmd,
+            &flash_cmd_erase_chip_payload(self.current_chip.unwrap_or(0), 0),
+        )
+        .await?;
+        Ok(())
+    }
+    pub async fn efuse_read(&mut self, page: u8) -> Result<u16, DldError> {
+        let bytes = self
+            .request(
+                CommState::EfuseCmd,
+                MsgType::EfuseCmd,
+                &crate::efuse_read_payload(page),
+            )
+            .await?;
+        Ok(u16::from_le_bytes(bytes.try_into().map_err(|_| {
+            DldError::Protocol("eFuse read requires two bytes".into())
+        })?))
+    }
+    pub async fn efuse_write(&mut self, page: u8, value: u16) -> Result<(), DldError> {
+        self.request(
+            CommState::EfuseCmd,
+            MsgType::EfuseCmd,
+            &crate::efuse_write_payload(page, value),
+        )
+        .await?;
+        Ok(())
+    }
+    pub async fn read_mem32(&mut self, addr: u32) -> Result<u32, DldError> {
+        range(addr, 4)?;
+        let bytes = self
+            .request(
+                CommState::CmdSend,
+                MsgType::Read,
+                &crate::mem_read_payload(addr, 4),
+            )
+            .await?;
+        Ok(u32::from_le_bytes(bytes.try_into().map_err(|_| {
+            DldError::Protocol("memory read requires four bytes".into())
+        })?))
+    }
+    pub async fn write_mem32(&mut self, addr: u32, value: u32) -> Result<(), DldError> {
+        range(addr, 4)?;
+        self.send_packet_and_ack(MsgType::Write, &crate::mem_write32_payload(addr, value))
+            .await
+    }
+    pub async fn sec_reg_erase(&mut self, addr: u32, len: u32) -> Result<(), DldError> {
+        range(addr, len as usize)?;
+        self.send_packet_and_ack(
+            MsgType::FlashCmd,
+            &flash_cmd_sec_reg_erase_payload(addr, len),
+        )
+        .await
+    }
+    pub async fn sec_reg_lock(&mut self, addr: u32, len: u32) -> Result<(), DldError> {
+        range(addr, len as usize)?;
+        self.send_packet_and_ack(
+            MsgType::FlashCmd,
+            &flash_cmd_sec_reg_lock_payload(addr, len),
+        )
+        .await
+    }
+    pub async fn sec_reg_burn(&mut self, addr: u32, data: &[u8]) -> Result<(), DldError> {
+        self.burn_stream(addr, data, true, &mut |_, _| {}).await
+    }
+    pub async fn burn_file(&mut self, addr: u32, data: &[u8]) -> Result<(), DldError> {
+        self.burn_file_with_progress(addr, data, &mut |_, _| {})
+            .await
+    }
+    pub async fn burn_file_with_progress(
+        &mut self,
+        addr: u32,
+        data: &[u8],
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<(), DldError> {
+        self.burn_stream(addr, data, false, progress).await
+    }
+    async fn burn_stream(
+        &mut self,
+        addr: u32,
+        data: &[u8],
+        security: bool,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<(), DldError> {
+        let len = range(addr, data.len())?;
+        if !matches!(self.sector_size, 4096 | 16384 | 32768 | 65536 | 131072) {
+            return Err(DldError::Protocol("unsupported sector size".into()));
+        }
+        let sector_size = self.sector_size as usize;
+        if data.len().div_ceil(sector_size) > u16::MAX as usize {
+            return Err(DldError::from_err_code(ErrCode::SectorSeqOverflow as u8));
+        }
+        let (start, kind) = if security {
+            (MsgType::SecRegEraseBurnStart, MsgType::SecRegEraseBurnData)
+        } else {
+            (MsgType::EraseBurnStart, MsgType::EraseBurnData)
+        };
+        let mut info = addr.to_le_bytes().to_vec();
+        info.extend(len.to_le_bytes());
+        info.extend(self.sector_size.to_le_bytes());
+        self.request(CommState::BurnFileStart, start, &info).await?;
+        self.transition(CommState::BurnData);
+        progress(0, data.len());
+        for (index, chunk) in data.chunks(sector_size).enumerate() {
+            self.check_cancelled()?;
+            let seq = 0xC1u8.wrapping_add(index as u8);
+            let mut header = (chunk.len() as u32).to_le_bytes().to_vec();
+            header.extend(crate::crc32(chunk).to_le_bytes());
+            header.extend((index as u16).to_le_bytes());
+            header.push(0);
+            self.write_frame(kind, seq, &header).await?;
+            self.transport.write(chunk).await?;
+            let reply = self
+                .matching_reply(kind, seq, burn_data_timeout_ms(chunk.len()))
+                .await?;
+            if Self::status(&reply, ErrCode::BurnOk)? != (index as u16).to_le_bytes() {
+                return Err(DldError::Protocol("burn ACK sector mismatch".into()));
+            }
+            progress(index * sector_size + chunk.len(), data.len());
+        }
+        self.transition(CommState::CmdDone);
+        Ok(())
+    }
+    async fn burn_options(
+        &mut self,
+        addr: u32,
+        data: &[u8],
+        magic: Option<u32>,
+        remap: Option<u32>,
+        both: bool,
+    ) -> Result<(), DldError> {
+        let len = range(addr, data.len())?;
+        if both && remap.is_none() {
+            return Err(DldError::Protocol("remap-both requires remap".into()));
+        }
+        if magic.is_some() && data.len() < 4 {
+            return Err(DldError::Protocol(
+                "magic requires at least four bytes".into(),
+            ));
+        }
+        if let Some(offset) = remap {
+            addr.checked_add(offset)
+                .and_then(|a| a.checked_add(len - 1))
+                .ok_or_else(|| DldError::Protocol("remap range overflow".into()))?;
+            self.send_packet_and_ack(
+                MsgType::FlashCmd,
+                &flash_cmd_enable_remap_payload(addr, len, offset, both),
+            )
+            .await?;
+        }
+        // Defer boot magic until all sectors have been acknowledged.
+        let mut image = data.to_vec();
+        if magic.is_some() {
+            image[..4].fill(0xFF);
+        }
+        let mut result = self.burn_file(addr, &image).await;
+        if result.is_ok()
+            && let Some(magic) = magic
+        {
+            result = self
+                .send_packet_and_ack(
+                    MsgType::FlashCmd,
+                    &flash_cmd_burn_data_payload(addr, &magic.to_le_bytes()),
+                )
+                .await;
+        }
+        if remap.is_some() && !self.cancellation.is_cancelled() {
+            let cleanup = self
+                .send_packet_and_ack(MsgType::FlashCmd, &flash_cmd_disable_remap_payload())
+                .await;
+            result = result.and(cleanup);
+        }
+        result
+    }
+    pub async fn dispatch(&mut self, command: &DldCommand) -> Result<CommandResult, DldError> {
+        self.check_cancelled()?;
+        match command {
+            DldCommand::BurnBytes {
+                addr,
+                data,
+                chip,
+                magic,
+                remap,
+                remap_both,
+            } => {
+                self.select_chip(*chip, false).await?;
+                self.burn_options(*addr, data, *magic, *remap, *remap_both)
+                    .await?;
+            }
+            DldCommand::SecBurnBytes { addr, data, chip } => {
+                self.select_chip(*chip, true).await?;
+                self.sec_reg_burn(*addr, data).await?;
+            }
+            DldCommand::Burn { .. } | DldCommand::SecBurn { .. } => {
+                return Err(DldError::Protocol(
+                    "resolve file commands before dispatch".into(),
+                ));
+            }
+            DldCommand::EraseSector { addr, len, chip } => {
+                self.select_chip(*chip, false).await?;
+                self.erase_sector(*addr, *len).await?;
+            }
+            DldCommand::EraseChip { chip } => {
+                self.select_chip(*chip, false).await?;
+                self.erase_chip().await?;
+            }
+            DldCommand::SecErase { addr, len, chip } => {
+                self.select_chip(*chip, true).await?;
+                self.sec_reg_erase(*addr, *len).await?;
+            }
+            DldCommand::SecLock { addr, len } => self.sec_reg_lock(*addr, *len).await?,
+            DldCommand::SecMagic { addr, value } => {
+                self.send_packet_and_ack(
+                    MsgType::FlashCmd,
+                    &flash_cmd_sec_reg_burn_payload(*addr, &value.to_le_bytes()),
+                )
+                .await?
+            }
+            DldCommand::Read32 { addr } => {
+                return Ok(CommandResult::Memory {
+                    addr: *addr,
+                    value: self.read_mem32(*addr).await?,
+                });
+            }
+            DldCommand::EfuseRead { page } => {
+                return Ok(CommandResult::Efuse {
+                    page: *page,
+                    value: self.efuse_read(*page).await?,
+                });
+            }
+            DldCommand::EfuseWrite { page, value } => self.efuse_write(*page, *value).await?,
+            DldCommand::Write32 { addr, value } => self.write_mem32(*addr, *value).await?,
+            DldCommand::Update32 { addr, value, mask } => {
+                let old = self.read_mem32(*addr).await?;
+                self.write_mem32(*addr, crate::MemOper::apply_mask(old, *value, *mask))
+                    .await?;
+            }
+            DldCommand::SetDualChip { chip, mode } => self.set_dual_chip(*chip, *mode).await?,
+            DldCommand::Reboot => self.do_reboot = true,
+            DldCommand::Shutdown => {
+                self.do_reboot = false;
+                self.skip_shutdown = false;
+            }
+            DldCommand::Ramrun => self.skip_shutdown = true,
+        }
+        self.transition(CommState::CmdDone);
+        Ok(CommandResult::Done)
+    }
+    pub async fn main_loop(
+        &mut self,
+        commands: &[DldCommand],
+        programmer: &ProgrammerBin,
+    ) -> Result<Vec<CommandResult>, DldError> {
+        self.check_cancelled()?;
+        let commands = DldCommand::resolve_files(commands)?;
+        if !self.skip_sync {
+            self.sync_with_rom().await?;
+        }
+        self.run_programmer(programmer).await?;
+        self.programmer_sync().await?;
+        self.programmer_config().await?;
+        if self.pgm_rate != 921600 {
+            self.sys_cmd_set_dld_rate(self.pgm_rate).await?;
+        }
+        let mut results = Vec::with_capacity(commands.len());
+        for command in &commands {
+            results.push(self.dispatch(command).await?);
+        }
+        if self.do_reboot {
+            self.sys_cmd_reboot().await?;
+        } else if !self.skip_shutdown {
+            self.sys_cmd_shutdown().await?;
+        }
+        self.transition(CommState::CmdDone);
+        Ok(results)
+    }
+}

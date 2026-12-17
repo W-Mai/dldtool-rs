@@ -2,9 +2,7 @@
 //!
 //! Layout of a BES `programmer.bin` image:
 //! - `0..code_offset`: `boot_struct` + `code_sig_struct`
-//! - `code_offset - 8..code_offset - 4`: `code_crc` (`u32` LE)
-//! - `code_offset - 4..code_offset`: `code_address` (`u32` LE)
-//! - `code_offset..`: ARM Thumb executable code segment + trailing `build_info` string + 4-byte tail marker
+//! - `code_offset..`: ARM Thumb executable code segment + trailing `build_info` string + 4-byte load address
 
 use crate::boot_struct::{self, BOOT_MAGIC_NUMBER, BootStruct, BootStructError, BuildInfo};
 use crate::checksum;
@@ -17,10 +15,11 @@ pub struct ProgrammerBin {
     pub header: BootStruct,
     /// Target RAM load & entry address (`code_address`).
     pub code_address: u32,
-    /// Expected CRC32 stored at `code_offset - 8`.
+    /// CRC32 computed over the complete transferred code segment.
     pub code_crc: u32,
     /// Extracted RAM executable payload.
     pub code: Vec<u8>,
+    pub signature: Vec<u8>,
     /// Optional trailing `build_info` metadata string.
     pub build_info: Option<BuildInfo>,
     /// Total byte length of the original `programmer.bin` file.
@@ -37,35 +36,21 @@ impl ProgrammerBin {
         let header = boot_struct::parse_header(data)?;
         let code_offset = header.code_offset;
 
-        if data.len() <= code_offset || code_offset < 8 {
+        if data.len() <= code_offset + 4 {
             return Err(ProgrammerError::TooSmall);
         }
-
-        let code_crc = u32::from_le_bytes(
-            data[code_offset - 8..code_offset - 4]
-                .try_into()
-                .map_err(|_| ProgrammerError::TooSmall)?,
-        );
-        let code_address = u32::from_le_bytes(
-            data[code_offset - 4..code_offset]
-                .try_into()
-                .map_err(|_| ProgrammerError::TooSmall)?,
-        );
-
-        let build_info = boot_struct::parse_build_info(data);
-
-        let code_end = data.len().saturating_sub(4);
-        let code = if code_end > code_offset {
-            data[code_offset..code_end].to_vec()
-        } else {
-            Vec::new()
-        };
+        let code_end = data.len() - 4;
+        let code_address = u32::from_le_bytes(data[code_end..].try_into().unwrap());
+        let code = data[code_offset..code_end].to_vec();
+        let code_crc = checksum::crc32(&code);
+        let build_info = boot_struct::parse_build_info(&code);
 
         Ok(Self {
             header,
             code_address,
             code_crc,
             code,
+            signature: data[..code_offset].to_vec(),
             build_info,
             file_size: data.len(),
         })
@@ -77,9 +62,12 @@ impl ProgrammerBin {
     }
 
     /// Construct a valid synthetic `programmer.bin` byte vector for unit and integration testing.
-    pub fn build_synthetic(code_address: u32, code_payload: &[u8], build_info_str: &str) -> Vec<u8> {
-        let code_offset = boot_struct::CODE_OFFSET_V1;
-        let code_crc = checksum::crc32(code_payload);
+    pub fn build_synthetic(
+        code_address: u32,
+        code_payload: &[u8],
+        build_info_str: &str,
+    ) -> Vec<u8> {
+        let code_offset = boot_struct::CODE_OFFSET_V4;
 
         let mut buf = vec![0u8; code_offset];
         buf[0..4].copy_from_slice(&BOOT_MAGIC_NUMBER.to_le_bytes());
@@ -87,17 +75,13 @@ impl ProgrammerBin {
         buf[6..8].copy_from_slice(&5u16.to_le_bytes()); // version = 5
         buf[12..16].copy_from_slice(&code_address.to_le_bytes());
 
-        buf[code_offset - 8..code_offset - 4].copy_from_slice(&code_crc.to_le_bytes());
-        buf[code_offset - 4..code_offset].copy_from_slice(&code_address.to_le_bytes());
-
         buf.extend_from_slice(code_payload);
         if !build_info_str.is_empty() {
             buf.push(0);
             buf.extend_from_slice(build_info_str.as_bytes());
             buf.push(0);
         }
-        // 4-byte tail magic marker
-        buf.extend_from_slice(&0x0410_061Cu32.to_le_bytes());
+        buf.extend_from_slice(&code_address.to_le_bytes());
         buf
     }
 }
@@ -138,7 +122,7 @@ mod tests {
         let pgm = ProgrammerBin::parse(&raw).unwrap();
         assert_eq!(pgm.header.magic, BOOT_MAGIC_NUMBER);
         assert_eq!(pgm.code_address, 0x0411_1CFC);
-        assert_eq!(pgm.code_crc, checksum::crc32(&sample_code));
+        assert_eq!(pgm.code_crc, checksum::crc32(&raw[0x61C..raw.len() - 4]));
         assert!(pgm.code.starts_with(&sample_code));
         assert_eq!(pgm.file_size, raw.len());
 

@@ -23,7 +23,6 @@ pub const BOOT_HASH_TYPE_SHA256: u8 = 2;
 pub const BOOT_KEY_TYPE_RSA2048: u8 = 1;
 pub const BOOT_KEY_TYPE_ECDSA192: u8 = 2;
 pub const BOOT_KEY_TYPE_ECDSA256: u8 = 3;
-pub const BOOT_KEY_TYPE_ED25519: u8 = 4;
 
 /// Maximum RSA-2048 key buffer length in `v1`/`v2`/`v3` (`4 + 256 + 256 = 516`).
 pub const MAX_KEY_LEN_V1: usize = 516;
@@ -54,18 +53,15 @@ pub const SEC_KEY_V2_SIGN_LEN: usize = 0x220;
 pub const BOOT_STRUCT_V3_SIGN_OFFSET: usize = 0x10;
 pub const BOOT_STRUCT_V3_SIGN_LEN: usize = 0x208;
 
-/// Signed region byte range `(start_offset, length)` for `boot_struct_t` v4+ (`0x10..0x31C`).
+/// Signed region starts after the common header and ends before the signature.
 pub const BOOT_STRUCT_V4_SIGN_OFFSET: usize = 0x10;
-pub const BOOT_STRUCT_V4_SIGN_LEN: usize = 0x30C;
+pub const BOOT_STRUCT_V4_SIGN_LEN: usize = 0x308;
 
-/// Code offset inside `programmer.bin` for v1/v4+ compatibility layout (`0x41C = 1052`).
 pub const CODE_OFFSET_V1: usize = 0x41C;
-/// Code offset inside `programmer.bin` for v2 compact layout (`0x128 = 296`).
 pub const CODE_OFFSET_V2: usize = 0x128;
-/// Code offset inside `programmer.bin` for v3 layout (`0x61C = 1564`).
-pub const CODE_OFFSET_V3: usize = 0x61C;
-/// Full v4+ `boot_struct_t` size (`0x49C = 1180`).
-pub const BOOT_STRUCT_V4_SIZE: usize = 0x49C;
+pub const CODE_OFFSET_V3: usize = 0x41C;
+pub const CODE_OFFSET_V4: usize = 0x61C;
+pub const BOOT_STRUCT_V4_SIZE: usize = 0x498;
 
 /// Hash algorithm enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -92,7 +88,6 @@ pub enum KeyType {
     Rsa2048 = BOOT_KEY_TYPE_RSA2048,
     Ecdsa192 = BOOT_KEY_TYPE_ECDSA192,
     Ecdsa256 = BOOT_KEY_TYPE_ECDSA256,
-    Ed25519 = BOOT_KEY_TYPE_ED25519,
 }
 
 impl KeyType {
@@ -101,7 +96,6 @@ impl KeyType {
             BOOT_KEY_TYPE_RSA2048 => Some(Self::Rsa2048),
             BOOT_KEY_TYPE_ECDSA192 => Some(Self::Ecdsa192),
             BOOT_KEY_TYPE_ECDSA256 => Some(Self::Ecdsa256),
-            BOOT_KEY_TYPE_ED25519 => Some(Self::Ed25519),
             _ => None,
         }
     }
@@ -204,7 +198,8 @@ impl BootStruct {
     pub fn signed_region<'a>(&self, data: &'a [u8]) -> Option<&'a [u8]> {
         let (offset, len) = match self.version {
             1 => (BOOT_STRUCT_V1_SIGN_OFFSET, BOOT_STRUCT_V1_SIGN_LEN),
-            2 => (SEC_KEY_V2_SIGN_OFFSET, SEC_KEY_V2_SIGN_LEN),
+            // v2 hashes a separate sec_key structure, not this boot header.
+            2 => return None,
             3 => (BOOT_STRUCT_V3_SIGN_OFFSET, BOOT_STRUCT_V3_SIGN_LEN),
             _ => (BOOT_STRUCT_V4_SIGN_OFFSET, BOOT_STRUCT_V4_SIGN_LEN),
         };
@@ -214,11 +209,7 @@ impl BootStruct {
 
 /// Parse the `boot_struct` header at the beginning of a `programmer.bin` image.
 ///
-/// The code offset follows the `prepare_code_msg` dispatch rules:
-/// - `security == 1` (or v4+ programmer union compatible with v1): `0x41C`
-/// - `security == 2`: `0x128`
-/// - `security == 3`: `0x61C`
-/// - Explicit v4+ when `security != 1..=3` and `ver_field >= 4`: `0x49C` (or `0x41C` when programmer uses v1 union)
+/// Layout selection follows the version word, not the security flag.
 pub fn parse_header(data: &[u8]) -> Result<BootStruct, BootStructError> {
     if data.len() < 16 {
         return Err(BootStructError::TooSmall);
@@ -233,19 +224,16 @@ pub fn parse_header(data: &[u8]) -> Result<BootStruct, BootStructError> {
     let ver_field = u16::from_le_bytes([data[6], data[7]]);
     let build_info_start = u32::from_le_bytes([data[12], data[13], data[14], data[15]]);
 
-    let (version, code_offset) = match security {
-        0x0002 => (2, CODE_OFFSET_V2),
-        0x0003 => (3, CODE_OFFSET_V3),
-        0x0001 => {
-            let v = if ver_field >= 2 && ver_field <= u8::MAX as u16 {
-                ver_field as u8
-            } else {
-                1
-            };
-            (v, CODE_OFFSET_V1)
-        }
-        _ if ver_field >= 4 => (ver_field.min(u8::MAX as u16) as u8, BOOT_STRUCT_V4_SIZE),
-        _ => (1, CODE_OFFSET_V1),
+    // The v1 hash/key bytes occupy the same position as the later version word.
+    let version = if (2..=255).contains(&ver_field) {
+        ver_field as u8
+    } else {
+        1
+    };
+    let code_offset = match version {
+        1 | 3 => 0x41C,
+        2 => 0x128,
+        _ => 0x61C,
     };
 
     Ok(BootStruct {
@@ -342,9 +330,7 @@ pub fn parse_build_info(data: &[u8]) -> Option<BuildInfo> {
     while i < search.len() {
         if search[i].is_ascii_graphic() || search[i] == b' ' {
             let mut end = i;
-            while end < search.len()
-                && (search[end].is_ascii_graphic() || search[end] == b' ')
-            {
+            while end < search.len() && (search[end].is_ascii_graphic() || search[end] == b' ') {
                 end += 1;
             }
             let slice = &search[i..end];
@@ -400,24 +386,15 @@ mod tests {
         assert_eq!(hdr_v1.code_offset, 0x41C);
         assert_eq!(hdr_v1.build_info_start, 0x0411_1CFC);
 
-        // v2 header (security = 2) -> code_offset = 0x128
-        buf[4..6].copy_from_slice(&2u16.to_le_bytes());
-        let hdr_v2 = parse_header(&buf).unwrap();
-        assert_eq!(hdr_v2.version, 2);
-        assert_eq!(hdr_v2.code_offset, 0x128);
-
-        // v3 header (security = 3) -> code_offset = 0x61C
-        buf[4..6].copy_from_slice(&3u16.to_le_bytes());
-        let hdr_v3 = parse_header(&buf).unwrap();
-        assert_eq!(hdr_v3.version, 3);
-        assert_eq!(hdr_v3.code_offset, 0x61C);
-
-        // v4+ explicit header (security = 0, ver = 4) -> code_offset = 0x49C
-        buf[4..6].copy_from_slice(&0u16.to_le_bytes());
-        buf[6..8].copy_from_slice(&4u16.to_le_bytes());
-        let hdr_v4 = parse_header(&buf).unwrap();
-        assert_eq!(hdr_v4.version, 4);
-        assert_eq!(hdr_v4.code_offset, 0x49C);
+        for (version, offset) in [(2u16, 0x128), (3, 0x41C), (4, 0x61C), (5, 0x61C)] {
+            buf[6..8].copy_from_slice(&version.to_le_bytes());
+            for flag in [0u16, 1] {
+                buf[4..6].copy_from_slice(&flag.to_le_bytes());
+                let header = parse_header(&buf).unwrap();
+                assert_eq!(header.version, version as u8);
+                assert_eq!(header.code_offset, offset);
+            }
+        }
     }
 
     #[test]
@@ -439,10 +416,7 @@ mod tests {
         image[pos..pos + info_str.len()].copy_from_slice(info_str);
 
         let info = parse_build_info(&image).expect("should find build_info");
-        assert_eq!(
-            info.raw,
-            "Feb 16 2025 17:39:05 5e08e9ce3d-dirty:programmer"
-        );
+        assert_eq!(info.raw, "Feb 16 2025 17:39:05 5e08e9ce3d-dirty:programmer");
         assert_eq!(info.timestamp.as_deref(), Some("Feb 16 2025 17:39:05"));
         assert_eq!(info.git_commit.as_deref(), Some("5e08e9ce3d"));
         assert!(info.dirty);

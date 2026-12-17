@@ -1,0 +1,162 @@
+use async_trait::async_trait;
+use dldtool_core::*;
+use std::collections::VecDeque;
+#[derive(Default)]
+struct Script {
+    input: VecDeque<u8>,
+    writes: Vec<Vec<u8>>,
+    baud: u32,
+    flushes: u32,
+}
+impl Script {
+    fn reply(&mut self, kind: u8, seq: u8, payload: &[u8]) {
+        self.input.extend(
+            Packet::new_with_checksum_mode(kind, seq, payload, true)
+                .unwrap()
+                .to_bytes(),
+        );
+    }
+}
+#[async_trait]
+impl Transport for Script {
+    async fn open(&mut self, _: &str, baud: u32) -> Result<(), DldError> {
+        self.baud = baud;
+        Ok(())
+    }
+    async fn close(&mut self) -> Result<(), DldError> {
+        Ok(())
+    }
+    async fn write(&mut self, bytes: &[u8]) -> Result<(), DldError> {
+        self.writes.push(bytes.to_vec());
+        Ok(())
+    }
+    async fn read_exact(&mut self, len: usize, timeout: u32) -> Result<Vec<u8>, DldError> {
+        if self.input.len() < len {
+            return Err(DldError::Timeout(timeout));
+        }
+        Ok(self.input.drain(..len).collect())
+    }
+    async fn read(&mut self, len: usize, timeout: u32) -> Result<Vec<u8>, DldError> {
+        self.read_exact(len, timeout).await
+    }
+    async fn set_baud_rate(&mut self, baud: u32) -> Result<(), DldError> {
+        self.baud = baud;
+        Ok(())
+    }
+    async fn flush_input(&mut self) -> Result<(), DldError> {
+        self.flushes += 1;
+        Ok(())
+    }
+    async fn set_rts(&mut self, _: bool) -> Result<(), DldError> {
+        Ok(())
+    }
+    async fn set_dtr(&mut self, _: bool) -> Result<(), DldError> {
+        Ok(())
+    }
+}
+#[tokio::test]
+async fn ack_errors_stop_without_replaying_writes() {
+    for (kind, seq, payload) in [
+        (0x84, 0, vec![0x17]),
+        (0x84, 1, vec![0]),
+        (0x50, 0, vec![0]),
+        (0x84, 0, vec![]),
+    ] {
+        let mut io = Script::default();
+        io.reply(kind, seq, &payload);
+        let mut ctx = DldContext::new(io);
+        assert!(ctx.efuse_write(1, 1).await.is_err());
+        assert_eq!(ctx.transport.writes.len(), 1);
+    }
+}
+#[tokio::test]
+async fn cancellation_and_invalid_ranges_send_nothing() {
+    let mut ctx = DldContext::new(Script::default());
+    assert!(ctx.burn_file(u32::MAX, &[1, 2]).await.is_err());
+    assert!(ctx.burn_file(0, &[]).await.is_err());
+    ctx.cancellation_token().cancel();
+    assert!(matches!(
+        ctx.sys_cmd_reboot().await,
+        Err(DldError::Cancelled)
+    ));
+    assert!(ctx.transport.writes.is_empty());
+}
+#[tokio::test]
+async fn baud_ack_sequence_wrap_and_read_results() {
+    let mut io = Script::default();
+    io.reply(0, 255, &[0]);
+    io.reply(0, 0, &[0x32]);
+    io.reply(0x84, 1, &[0, 0x34, 0x12]);
+    io.reply(1, 2, &[0, 1]);
+    let mut ctx = DldContext::new(io);
+    ctx.send_seq = 255;
+    ctx.sys_cmd_set_dld_rate(2_000_000).await.unwrap();
+    assert!(ctx.sys_cmd_set_dld_rate(115200).await.is_err());
+    assert_eq!(ctx.transport.baud, 2_000_000);
+    assert_eq!(
+        ctx.dispatch(&DldCommand::EfuseRead { page: 3 })
+            .await
+            .unwrap(),
+        CommandResult::Efuse {
+            page: 3,
+            value: 0x1234
+        }
+    );
+    assert!(ctx.read_mem32(0x20000000).await.is_err());
+}
+#[tokio::test]
+async fn programmer_download_wire_format() {
+    let raw = ProgrammerBin::build_synthetic(0x0410061c, &[1, 2, 3, 4], "");
+    let pgm = ProgrammerBin::parse(&raw).unwrap();
+    let mut io = Script::default();
+    io.reply(0x53, 0, &[0]);
+    io.reply(0x54, 0xA2, &[0x20]);
+    let mut ctx = DldContext::new(io);
+    ctx.run_programmer(&pgm).await.unwrap();
+    let packets = &ctx.transport.writes;
+    let info = Packet::parse_with_checksum_mode(&packets[0], true).unwrap();
+    assert_eq!(&info.payload[..8], &[0x1c, 6, 0x10, 4, 4, 0, 0, 0]);
+    assert_eq!(&info.payload[8..], &crc32(&[1, 2, 3, 4]).to_le_bytes());
+    assert_eq!(&packets[1][..7], &[0xBE, 0x54, 0xA2, 3, 0, 0, 0]);
+    assert_eq!(packets[2], [1, 2, 3, 4]);
+    assert_eq!(&packets[3][..4], &[0xBE, 0x55, 1, 0]);
+}
+#[tokio::test]
+async fn sector_crc_length_index_and_progress() {
+    let data = vec![0xA5; 4099];
+    let mut io = Script::default();
+    io.reply(0x61, 0, &[0]);
+    io.reply(0x62, 0xC1, &[0x60, 0, 0]);
+    io.reply(0x62, 0xC2, &[0x60, 1, 0]);
+    let mut ctx = DldContext::new(io);
+    let mut progress = vec![];
+    ctx.burn_file_with_progress(0x10000000, &data, &mut |d, t| progress.push((d, t)))
+        .await
+        .unwrap();
+    assert_eq!(progress, [(0, 4099), (4096, 4099), (4099, 4099)]);
+    let first = Packet::parse_with_checksum_mode(&ctx.transport.writes[1], true).unwrap();
+    assert_eq!(&first.payload[..4], &4096u32.to_le_bytes());
+    assert_eq!(&first.payload[4..8], &crc32(&data[..4096]).to_le_bytes());
+    assert_eq!(&first.payload[8..], &[0, 0, 0]);
+    assert_eq!(ctx.transport.writes[2], data[..4096]);
+    assert_eq!(ctx.transport.writes[4], data[4096..]);
+}
+#[tokio::test]
+async fn handshake_and_bounded_retries() {
+    let mut io = Script::default();
+    io.input.extend(b"boot log\n");
+    io.reply(0x50, 7, &[0, 5, 0]);
+    io.reply(0x50, 7, &[2]);
+    io.reply(0x50, 0, &[1, 2, 0, 0x10, 0, 0]);
+    let mut ctx = DldContext::new(io);
+    ctx.sync_with_rom().await.unwrap();
+    assert_eq!(&ctx.transport.writes[0][..5], &[0xBE, 0x50, 7, 1, 1]);
+    ctx.programmer_sync().await.unwrap();
+    assert_eq!(ctx.programmer_version, 0x0201);
+    ctx.sync_retries = 2;
+    assert!(matches!(
+        ctx.sync_with_rom().await,
+        Err(DldError::Timeout(_))
+    ));
+    assert_eq!(ctx.transport.flushes, 2);
+}
