@@ -20,6 +20,50 @@ fn declarative_run_legacy_and_task_burn_have_parity() {
     assert_eq!(a.commands, d);
 }
 #[test]
+fn legacy_mode_six_matches_declarative_ramrun_with_and_without_operations() {
+    for (modern_ops, legacy_ops) in [
+        (vec![], vec![]),
+        (vec!["--read32", "0x20000000"], vec!["--u4", "0x20000000"]),
+        (vec!["--write32", "16/5"], vec!["--w4", "16/5"]),
+        (
+            vec!["--read32", "16", "--write32", "16/5"],
+            vec!["--u4", "16", "--w4", "16/5"],
+        ),
+    ] {
+        let mut modern = vec!["ramrun", "COM3", "pgm.bin"];
+        modern.extend(modern_ops);
+        let mut legacy = vec!["legacy", "6", "COM3", "pgm.bin"];
+        legacy.extend(legacy_ops);
+        let modern = compile(&modern).unwrap();
+        let legacy = compile(&legacy).unwrap();
+        assert_eq!(modern.commands, legacy.commands);
+        assert_eq!(legacy.commands.first(), Some(&C::Ramrun));
+        assert!(!legacy.options.no_shutdown);
+    }
+}
+
+#[test]
+fn legacy_mode_six_places_initial_ramrun_before_explicit_finalizers() {
+    for (suffix, finalizers) in [
+        (vec!["--shutdown"], vec![C::Shutdown]),
+        (vec!["--reboot"], vec![C::Reboot]),
+        (vec!["--reboot", "--shutdown"], vec![C::Reboot, C::Shutdown]),
+        (vec!["--shutdown", "--reboot"], vec![C::Shutdown, C::Reboot]),
+    ] {
+        let mut args = vec!["legacy", "6", "COM3", "pgm.bin", "--u4", "16"];
+        args.extend(suffix);
+        let mut expected = vec![C::Ramrun, C::Read32 { addr: 16 }];
+        expected.extend(finalizers);
+        assert_eq!(compile(&args).unwrap().commands, expected);
+    }
+    let job = compile(&["legacy", "6", "COM3", "pgm.bin", "--shutdown"]).unwrap();
+    assert_eq!(job.commands, [C::Ramrun, C::Shutdown]);
+    let job = compile(&["--reboot", "legacy", "6", "COM3", "pgm.bin"]).unwrap();
+    assert_eq!(job.commands, [C::Ramrun]);
+    assert!(job.options.reboot);
+}
+
+#[test]
 fn run_preserves_mixed_order_and_global_options() {
     let job = compile(&[
         "run",

@@ -103,7 +103,12 @@ pub fn operation_queue(
     legacy: Option<u8>,
     options: &mut Options,
 ) -> Result<Vec<C>> {
-    let mut out = Vec::new();
+    // The mode sets the initial policy; explicit finalizers later in the queue override it.
+    let mut out = if legacy == Some(6) {
+        vec![C::Ramrun]
+    } else {
+        Vec::new()
+    };
     let mut i = 0;
     let (mut addr, mut magic, mut remap, mut both, mut chip) = (None, None, None, false, None);
     while i < args.len() {
@@ -241,12 +246,8 @@ pub fn operation_queue(
         addr.is_none() && magic.is_none() && remap.is_none(),
         "unconsumed image modifier"
     );
-    if out.is_empty() {
-        match legacy {
-            Some(3) => out.push(C::EraseChip { chip }),
-            Some(6) => out.push(C::Ramrun),
-            _ => {}
-        }
+    if out.is_empty() && legacy == Some(3) {
+        out.push(C::EraseChip { chip });
     }
     Ok(out)
 }

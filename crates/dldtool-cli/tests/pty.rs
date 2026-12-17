@@ -35,6 +35,46 @@ async fn reply(port: &mut SerialStream, kind: u8, seq: u8, payload: &[u8]) {
 }
 #[tokio::test]
 async fn executable_reads_memory_through_a_real_pty() {
+    assert_ramrun_session(&["ramrun"], &["--read32", "0x20000000"], true, None).await;
+}
+
+#[tokio::test]
+async fn legacy_mode_six_reads_memory_without_shutdown() {
+    assert_ramrun_session(&["legacy", "6"], &["--u4", "0x20000000"], true, None).await;
+}
+
+#[tokio::test]
+async fn legacy_mode_six_without_operations_leaves_programmer_running() {
+    assert_ramrun_session(&["legacy", "6"], &[], false, None).await;
+}
+
+#[tokio::test]
+async fn legacy_mode_six_explicit_finalizers_override_initial_ramrun() {
+    let cases: &[(&[&str], u8)] = &[
+        (&["--u4", "0x20000000", "--shutdown"], 0xF2),
+        (&["--u4", "0x20000000", "--reboot"], 0xF1),
+        (&["--u4", "0x20000000", "--reboot", "--shutdown"], 0xF2),
+        (&["--u4", "0x20000000", "--shutdown", "--reboot"], 0xF1),
+    ];
+    for (operations, finalizer) in cases {
+        assert_ramrun_session(&["legacy", "6"], operations, true, Some(*finalizer)).await;
+    }
+    assert_ramrun_session(&["--reboot", "legacy", "6"], &[], false, Some(0xF1)).await;
+    assert_ramrun_session(
+        &["--reboot", "legacy", "6"],
+        &["--shutdown"],
+        false,
+        Some(0xF2),
+    )
+    .await;
+}
+
+async fn assert_ramrun_session(
+    mode: &[&str],
+    operations: &[&str],
+    read_memory: bool,
+    finalizer: Option<u8>,
+) {
     let root = std::env::temp_dir().join(format!(
         "dldtool-cli-{}-{}",
         std::process::id(),
@@ -62,15 +102,10 @@ async fn executable_reads_memory_through_a_real_pty() {
         .unwrap();
     drop(held_slave);
     let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_bes-dldtool"))
-        .args([
-            "--no-sync",
-            "--no-shutdown",
-            "ramrun",
-            &port,
-            path.to_str().unwrap(),
-            "--read32",
-            "0x20000000",
-        ])
+        .arg("--no-sync")
+        .args(mode)
+        .args([port.as_str(), path.to_str().unwrap()])
+        .args(operations)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -89,9 +124,16 @@ async fn executable_reads_memory_through_a_real_pty() {
         reply(&mut device, 0x50, 0, &[1, 2, 0, 0x10, 0, 0]).await;
         let config = receive(&mut device, 0x65).await;
         reply(&mut device, 0x65, config.seq, &[0, 1, 0, 1]).await;
-        let read = receive(&mut device, 1).await;
-        assert_eq!(read.payload, [0, 0, 0, 0x20, 4]);
-        reply(&mut device, 1, read.seq, &[0, 0x78, 0x56, 0x34, 0x12]).await;
+        if read_memory {
+            let read = receive(&mut device, 1).await;
+            assert_eq!(read.payload, [0, 0, 0, 0x20, 4]);
+            reply(&mut device, 1, read.seq, &[0, 0x78, 0x56, 0x34, 0x12]).await;
+        }
+        if let Some(expected) = finalizer {
+            let command = receive(&mut device, 0).await;
+            assert_eq!(command.payload, [expected]);
+            reply(&mut device, 0, command.seq, &[0]).await;
+        }
     };
     let process = async {
         let output = child.wait_with_output().await.unwrap();
@@ -107,5 +149,13 @@ async fn executable_reads_memory_through_a_real_pty() {
     })
     .await
     .unwrap();
-    assert!(String::from_utf8_lossy(&output.stdout).contains("ADDR=0x20000000 VAL=0x12345678"));
+    if read_memory {
+        assert!(String::from_utf8_lossy(&output.stdout).contains("ADDR=0x20000000 VAL=0x12345678"));
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(5), device.read_exact(&mut [0; 1]))
+            .await
+            .is_err(),
+        "unexpected trailing command after RAM-run completion"
+    );
 }
