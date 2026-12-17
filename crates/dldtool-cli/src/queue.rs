@@ -1,6 +1,6 @@
 use crate::cli::Options;
 use anyhow::{Context, Result, bail, ensure};
-use dldtool_core::{DldCommand as C, DualChipMode};
+use dldtool_core::{ChipTarget, DldCommand as C, DualChipMode};
 
 pub fn number(s: &str) -> Result<u32> {
     let s = s.trim();
@@ -15,6 +15,21 @@ pub fn pair(s: &str) -> Result<(u32, u32)> {
     let (a, b) = s.split_once('/').context("expected A/B")?;
     Ok((number(a)?, number(b)?))
 }
+fn controller_index(s: &str, allow_all: bool) -> Result<ChipTarget> {
+    let value = match s {
+        "-1" => u32::MAX,
+        "-2" => u32::MAX - 1,
+        _ => number(s)?,
+    };
+    let target = match value {
+        u32::MAX => ChipTarget::Boot,
+        n if n == u32::MAX - 1 && allow_all => ChipTarget::All,
+        n if n < dldtool_core::MAX_FLASH_CONTROLLERS as u32 => ChipTarget::Index(n as u8),
+        _ => bail!("invalid controller index; use a bitmap index, -1 for boot or -2 for erase-all"),
+    };
+    Ok(target)
+}
+
 pub fn image(s: &str, security: bool) -> Result<C> {
     let (addr, rest) = s
         .split_once(':')
@@ -76,7 +91,10 @@ pub fn validate(c: &C) -> Result<()> {
             remap_both,
             ..
         } => {
-            ensure!(chip.is_none_or(|n| n <= 1), "chip must be 0 or 1");
+            ensure!(
+                chip.is_none_or(|n| n < dldtool_core::MAX_FLASH_CONTROLLERS),
+                "chip must fit the eight-bit controller capability map"
+            );
             ensure!(!remap_both || remap.is_some(), "remap-both requires remap");
         }
         C::EraseSector { addr, len, chip } | C::SecErase { addr, len, chip } => {
@@ -84,12 +102,21 @@ pub fn validate(c: &C) -> Result<()> {
                 *len > 0 && addr.checked_add(len - 1).is_some(),
                 "empty or overflowing range"
             );
-            ensure!(chip.is_none_or(|n| n <= 1), "chip must be 0 or 1");
+            ensure!(
+                chip.is_none_or(|n| n < dldtool_core::MAX_FLASH_CONTROLLERS),
+                "chip must fit the eight-bit controller capability map"
+            );
         }
         C::EraseChip { chip } | C::SecBurn { chip, .. } | C::SecBurnBytes { chip, .. } => {
-            ensure!(chip.is_none_or(|n| n <= 1), "chip must be 0 or 1")
+            ensure!(
+                chip.is_none_or(|n| n < dldtool_core::MAX_FLASH_CONTROLLERS),
+                "chip must fit the eight-bit controller capability map"
+            )
         }
-        C::SetDualChip { chip, .. } => ensure!(*chip <= 1, "chip must be 0 or 1"),
+        C::SetDualChip { chip, .. } => ensure!(
+            *chip < dldtool_core::MAX_FLASH_CONTROLLERS,
+            "chip must fit the eight-bit controller capability map"
+        ),
         C::SecLock { addr, len } => ensure!(
             *len > 0 && addr.checked_add(len - 1).is_some(),
             "empty or overflowing range"
@@ -182,6 +209,15 @@ pub fn operation_queue(
                     },
                 });
             }
+            "--erase-chip-index" => out.push(C::EraseTarget {
+                target: controller_index(value()?, true)?,
+            }),
+            "--erase-chip-addr" => out.push(C::EraseTarget {
+                target: ChipTarget::Address(number(value()?)?),
+            }),
+            "--erase-chip" if legacy.is_some() => out.push(C::EraseTarget {
+                target: chip.map(ChipTarget::Index).unwrap_or(ChipTarget::All),
+            }),
             "--erase-chip" => out.push(C::EraseChip { chip }),
             "--read32" | "--u4" => out.push(C::Read32 {
                 addr: number(value()?)?,
@@ -214,13 +250,27 @@ pub fn operation_queue(
                     value: v.try_into()?,
                 });
             }
-            "--set-dual-chip" => {
-                let v = number(value()?)?;
-                let mode = DualChipMode::from_u8(v.try_into()?).context("mode must be 0,1 or 2")?;
-                out.push(C::SetDualChip {
-                    chip: chip.unwrap_or(0),
-                    mode,
-                });
+            "--set-dual-chip" | "--set-dual-chip-index" | "--set-dual-chip-addr" => {
+                let argument = value()?;
+                let (target, mode) = if flag == "--set-dual-chip" {
+                    (
+                        chip.map(ChipTarget::Index).unwrap_or(ChipTarget::Boot),
+                        number(argument)?,
+                    )
+                } else {
+                    let (target, mode) = argument
+                        .split_once('/')
+                        .context("expected INDEX/MODE or ADDRESS/MODE")?;
+                    let target = if flag == "--set-dual-chip-index" {
+                        controller_index(target, false)?
+                    } else {
+                        ChipTarget::Address(number(target)?)
+                    };
+                    (target, number(mode)?)
+                };
+                let mode =
+                    DualChipMode::from_u8(mode.try_into()?).context("mode must be 0,1 or 2")?;
+                out.push(C::ConfigureDualChip { target, mode });
             }
             "--chip" => chip = Some(number(value()?)?.try_into()?),
             "--reboot" => out.push(C::Reboot),
@@ -284,7 +334,9 @@ pub fn operation_queue(
         }
     }
     if out.is_empty() && legacy == Some(3) {
-        out.push(C::EraseChip { chip });
+        out.push(C::EraseTarget {
+            target: chip.map(ChipTarget::Index).unwrap_or(ChipTarget::All),
+        });
     }
     Ok(out)
 }

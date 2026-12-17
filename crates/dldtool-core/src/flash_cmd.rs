@@ -104,10 +104,10 @@ pub fn flash_cmd_erase_chip_payload(id: u8, cs: u8) -> [u8; 3] {
     [FlashCmd::EraseChip as u8, id, cs]
 }
 
-/// Build the 5-byte payload for `FLASH_CMD_ERASE_CHIP` by address (`[0x31, addr:u32 LE]`).
-pub fn flash_cmd_erase_chip_by_addr_payload(addr: u32) -> [u8; 5] {
+/// Address-form commands retain the trailing selector byte even when zero.
+pub fn flash_cmd_erase_chip_by_addr_payload(addr: u32) -> [u8; 6] {
     let a = addr.to_le_bytes();
-    [FlashCmd::EraseChip as u8, a[0], a[1], a[2], a[3]]
+    [FlashCmd::EraseChip as u8, a[0], a[1], a[2], a[3], 0]
 }
 
 /// Build the 9-byte payload for `FLASH_CMD_SEC_REG_ERASE` (`[0x41, addr:u32 LE, len:u32 LE]`).
@@ -231,7 +231,7 @@ mod tests {
         assert_eq!(flash_cmd_erase_chip_payload(0, 1), [0x31, 0, 1]);
         assert_eq!(
             flash_cmd_erase_chip_by_addr_payload(0x3000_0000),
-            [0x31, 0x00, 0x00, 0x00, 0x30]
+            [0x31, 0x00, 0x00, 0x00, 0x30, 0x00]
         );
         assert_eq!(
             flash_cmd_set_dual_chip_payload(0, 1, 1),

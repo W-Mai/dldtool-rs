@@ -38,6 +38,7 @@ async fn main() -> Result<()> {
             DldCommand::EfuseWrite { .. }
                 | DldCommand::SecLock { .. }
                 | DldCommand::EraseChip { .. }
+                | DldCommand::EraseTarget { .. }
         )
     });
     ensure!(

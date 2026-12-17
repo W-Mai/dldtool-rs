@@ -93,6 +93,58 @@ async fn legacy_image_wire_bytes_defer_magic_and_never_send_the_address_trailer(
 }
 
 #[tokio::test]
+async fn controller_targets_follow_capabilities_and_versioned_wire_formats() {
+    let (host, mut device) = LoopbackTransport::pair();
+    let mut ctx = DldContext::new(host);
+    ctx.programmer_version = 0x0105;
+    let commands = [
+        DldCommand::ConfigureDualChip {
+            target: ChipTarget::Boot,
+            mode: DualChipMode::Flash,
+        },
+        DldCommand::EraseTarget {
+            target: ChipTarget::All,
+        },
+        DldCommand::EraseTarget {
+            target: ChipTarget::Address(0x20000000),
+        },
+    ];
+    let simulator = async {
+        let expected = [
+            vec![0x14],
+            vec![0x61, 3, 1, 0],
+            vec![0x13, 0, 0],
+            vec![0x31, 0, 0],
+            vec![0x13, 3, 0],
+            vec![0x31, 3, 0],
+            vec![0x13, 0, 0, 0, 0x20, 0],
+            vec![0x31, 0, 0, 0, 0x20, 0],
+        ];
+        for payload in expected {
+            let request = receive(&mut device, 0x65).await;
+            assert_eq!(request.payload, payload);
+            let response = match payload[0] {
+                0x14 => vec![0, 4, 3, 9],
+                0x13 => vec![0, 0, 0, 0x40, 0],
+                _ => vec![0],
+            };
+            reply(&mut device, 0x65, request.seq, &response).await;
+        }
+        assert!(device.read_exact(1, 500).await.is_err());
+    };
+    let sender = async {
+        ctx.programmer_config().await.unwrap();
+        ctx.preflight_device_commands(&commands).unwrap();
+        for command in &commands {
+            ctx.dispatch(command).await.unwrap();
+        }
+        ctx.close().await.unwrap();
+        assert_eq!(ctx.flash_controllers, None);
+    };
+    tokio::join!(sender, simulator);
+}
+
+#[tokio::test]
 async fn complete_rom_download_burn_read_and_reboot() {
     let (host, mut device) = LoopbackTransport::pair();
     let code = vec![0xAA; 123];

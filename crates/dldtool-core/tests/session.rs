@@ -55,6 +55,104 @@ impl Transport for Script {
     }
 }
 #[tokio::test]
+async fn controller_query_boot_resolution_and_failed_ack_cache() {
+    let mut io = Script::default();
+    io.reply(0x65, 0, &[0, 4, 3, 9]);
+    io.reply(0x65, 1, &[0]);
+    io.reply(0x65, 2, &[0x6A]);
+    let mut ctx = DldContext::new(io);
+    ctx.programmer_version = 0x0105;
+    ctx.programmer_config().await.unwrap();
+    ctx.set_dual_chip_target(ChipTarget::Boot, DualChipMode::FlashAndSecReg)
+        .await
+        .unwrap();
+    assert_eq!(ctx.current_chip, Some(3));
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[1], true)
+            .unwrap()
+            .payload,
+        [0x61, 3, 1, 1]
+    );
+    assert!(
+        ctx.set_dual_chip_target(ChipTarget::Address(0x10000000), DualChipMode::Flash)
+            .await
+            .is_err()
+    );
+    assert_eq!(ctx.current_chip, None);
+    assert_eq!(ctx.current_dual_mode, None);
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[2], true)
+            .unwrap()
+            .payload,
+        [0x61, 0, 0, 0, 0x10, 1, 0]
+    );
+    assert!(ctx.set_dual_chip(1, DualChipMode::Flash).await.is_err());
+    assert_eq!(ctx.transport.writes.len(), 3);
+    ctx.close().await.unwrap();
+    assert_eq!(ctx.flash_controllers, None);
+}
+
+#[tokio::test]
+async fn version_and_device_preflight_reject_late_bad_targets_without_writes() {
+    let mut ctx = DldContext::new(Script::default());
+    ctx.programmer_version = 0x0104;
+    ctx.flash_controllers = Some(FlashControllers::parse(&[4, 0, 9]).unwrap());
+    assert!(matches!(
+        ctx.set_dual_chip(3, DualChipMode::Flash).await,
+        Err(DldError::UnsupportedByProgrammerVersion { .. })
+    ));
+    assert!(
+        ctx.erase_target(ChipTarget::Address(0x10000000))
+            .await
+            .is_err()
+    );
+    ctx.programmer_version = 0x0105;
+    assert!(
+        ctx.preflight_device_commands(&[
+            DldCommand::EraseTarget {
+                target: ChipTarget::All
+            },
+            DldCommand::ConfigureDualChip {
+                target: ChipTarget::Index(1),
+                mode: DualChipMode::Flash
+            }
+        ])
+        .is_err()
+    );
+    assert!(ctx.transport.writes.is_empty());
+    ctx.programmer_version = 0x0103;
+    ctx.programmer_config().await.unwrap();
+    assert_eq!(ctx.flash_controllers, Some(FlashControllers::legacy()));
+    assert!(ctx.transport.writes.is_empty());
+}
+
+#[tokio::test]
+async fn address_erase_queries_size_and_uses_a_separate_timeout() {
+    let mut io = Script::default();
+    io.reply(0x65, 0, &[0, 0, 0, 0x80, 0]);
+    let mut ctx = DldContext::new(io);
+    ctx.programmer_version = 0x0105;
+    ctx.flash_controllers = Some(FlashControllers::legacy());
+    assert!(matches!(
+        ctx.erase_target(ChipTarget::Address(0x10000000)).await,
+        Err(DldError::Timeout(600000))
+    ));
+    assert_eq!(ctx.timeout_ms, 2000);
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[0], true)
+            .unwrap()
+            .payload,
+        [0x13, 0, 0, 0, 0x10, 0]
+    );
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[1], true)
+            .unwrap()
+            .payload,
+        [0x31, 0, 0, 0, 0x10, 0]
+    );
+}
+
+#[tokio::test]
 async fn ack_errors_stop_without_replaying_writes() {
     for (kind, seq, payload) in [
         (0x84, 0, vec![0x17]),

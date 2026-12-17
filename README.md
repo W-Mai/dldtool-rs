@@ -43,7 +43,20 @@ Default markers use `0xBE57EC1C` at Flash addresses with `(addr & 0x03FFFFFF) ==
 
 Modern `burn --image ADDR:FILE` and `run --burn ADDR:FILE` remain raw, explicitly addressed operations: no implicit trailer stripping or Legacy default markers are added. Explicitly addressed Legacy files also retain all bytes. Implicit Flash trailer stripping is a deliberate safety difference from the inspected vendor Flash path, which reads the tail address without reducing the stored length. Security-register transfers use one raw data block and a zero START reserved field rather than Flash sector chunking.
 
-Unknown/unimplemented Legacy options fail explicitly. This is not a claim of byte-for-byte compatibility with every vendor CLI switch. Chip-address selection, programmer-version overrides and further transport-mode options are separate compatibility work; do not substitute the vendor's short options without checking this CLI's help.
+### Controller addressing
+
+| Legacy option | Target and syntax |
+|---|---|
+| `--erase-chip` | All controllers advertised in the valid bitmap. Modern `erase-chip` without `--chip` retains its boot-controller meaning. |
+| `--erase-chip-index INDEX` | An advertised controller index, `-1` for boot or `-2` for all. |
+| `--erase-chip-addr ADDRESS` | Device-side address selection; the programmer may fall back to its boot controller if the address is not mapped. |
+| `--set-dual-chip MODE` | Boot controller; mode is `0`, `1` or `2`. |
+| `--set-dual-chip-index INDEX/MODE` | Explicit index or `-1` for boot; all is not a dual-chip target. |
+| `--set-dual-chip-addr ADDRESS/MODE` | Device-side address selection and dual-chip mode. |
+
+Controller information is negotiated as count, boot index and an eight-bit valid map. Indices above 1 are supported when advertised; holes and out-of-range indices are rejected. Older programmers through `0x0103` use the vendor single-controller fallback. Indexed erase uses the extended payload from `0x0103`; address erase and both dual-chip forms require `0x0105`. Targets and version requirements for the complete queue are checked after negotiation, before destructive operations. Erase waits use queried Flash size and the vendor five-minutes-per-4-MiB timeout; writes are still never replayed automatically. All erase forms require `--yes`.
+
+Unknown/unimplemented Legacy options fail explicitly. This is not a claim of byte-for-byte compatibility with every vendor CLI switch. Programmer-version overrides and further transport-mode options remain separate compatibility work; do not substitute the vendor's short options without checking this CLI's help.
 
 ## Browser package
 

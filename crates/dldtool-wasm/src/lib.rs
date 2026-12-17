@@ -48,7 +48,8 @@ impl FlashConfig {
             ));
         }
         if let Some(chip) = &self.dual_chip
-            && (chip.id > 1 || DualChipMode::from_u8(chip.mode).is_none())
+            && (chip.id >= dldtool_core::MAX_FLASH_CONTROLLERS
+                || DualChipMode::from_u8(chip.mode).is_none())
         {
             return Err(DldError::Protocol("invalid dual-chip configuration".into()));
         }
@@ -105,7 +106,10 @@ mod tests {
             data: vec![1, 2, 3],
         }];
         assert!(config.validate(&images).is_ok());
-        config.dual_chip = Some(DualChipConfig { id: 2, mode: 1 });
+        config.dual_chip = Some(DualChipConfig {
+            id: dldtool_core::MAX_FLASH_CONTROLLERS,
+            mode: 1,
+        });
         assert!(config.validate(&images).is_err());
         config.dual_chip = None;
         config.sector_size_kib = 0;

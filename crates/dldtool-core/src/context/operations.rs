@@ -17,12 +17,7 @@ fn range(addr: u32, len: usize) -> Result<u32, DldError> {
 
 impl<T: Transport> DldContext<T> {
     pub async fn programmer_config(&mut self) -> Result<Vec<u8>, DldError> {
-        self.request(
-            CommState::CmdSend,
-            MsgType::FlashCmd,
-            &[FlashCmd::GetFlashCtrlInfo as u8],
-        )
-        .await
+        self.configure_flash().await
     }
     pub async fn sys_cmd_set_dld_rate(&mut self, rate: u32) -> Result<(), DldError> {
         if rate == 0 {
@@ -41,18 +36,8 @@ impl<T: Transport> DldContext<T> {
             .await
     }
     pub async fn set_dual_chip(&mut self, chip: u8, mode: DualChipMode) -> Result<(), DldError> {
-        if chip > 1 {
-            return Err(DldError::Protocol("chip index must be 0 or 1".into()));
-        }
-        let (flash, sec) = mode.flags();
-        self.send_packet_and_ack(
-            MsgType::FlashCmd,
-            &flash_cmd_set_dual_chip_payload(chip, flash, sec),
-        )
-        .await?;
-        self.current_chip = Some(chip);
-        self.current_dual_mode = Some(mode);
-        Ok(())
+        self.set_dual_chip_target(crate::ChipTarget::Index(chip), mode)
+            .await
     }
     async fn select_chip(&mut self, chip: Option<u8>, security: bool) -> Result<(), DldError> {
         if let Some(chip) = chip {
@@ -78,13 +63,7 @@ impl<T: Transport> DldContext<T> {
         Ok(())
     }
     pub async fn erase_chip(&mut self) -> Result<(), DldError> {
-        self.request(
-            CommState::EraseChip,
-            MsgType::FlashCmd,
-            &flash_cmd_erase_chip_payload(self.current_chip.unwrap_or(0), 0),
-        )
-        .await?;
-        Ok(())
+        self.erase_target(crate::ChipTarget::Boot).await
     }
     pub async fn efuse_read(&mut self, page: u8) -> Result<u16, DldError> {
         let bytes = self
@@ -302,6 +281,10 @@ impl<T: Transport> DldContext<T> {
         self.check_cancelled()?;
         command.validate()?;
         match command {
+            DldCommand::EraseTarget { target } => self.erase_target(*target).await?,
+            DldCommand::ConfigureDualChip { target, mode } => {
+                self.set_dual_chip_target(*target, *mode).await?
+            }
             DldCommand::PreparedImage(image) => {
                 self.select_chip(image.chip, image.security).await?;
                 self.burn_prepared(image).await?;
@@ -337,8 +320,11 @@ impl<T: Transport> DldContext<T> {
                 self.erase_sector(*addr, *len).await?;
             }
             DldCommand::EraseChip { chip } => {
-                self.select_chip(*chip, false).await?;
-                self.erase_chip().await?;
+                self.erase_target(
+                    chip.map(crate::ChipTarget::Index)
+                        .unwrap_or(crate::ChipTarget::Boot),
+                )
+                .await?;
             }
             DldCommand::SecErase { addr, len, chip } => {
                 self.select_chip(*chip, true).await?;
@@ -412,6 +398,7 @@ impl<T: Transport> DldContext<T> {
         self.run_programmer(programmer).await?;
         self.programmer_sync().await?;
         self.programmer_config().await?;
+        self.preflight_device_commands(&commands)?;
         if self.pgm_rate != 921600 {
             self.sys_cmd_set_dld_rate(self.pgm_rate).await?;
         }

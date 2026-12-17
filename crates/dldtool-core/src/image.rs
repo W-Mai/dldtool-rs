@@ -44,7 +44,7 @@ fn checked_len(addr: u32, len: usize) -> Result<u32, DldError> {
 impl LegacyImage {
     pub fn validate(&self) -> Result<(), DldError> {
         if self.file.as_os_str().is_empty()
-            || self.chip.is_some_and(|n| n > 1)
+            || self.chip.is_some_and(|n| n >= crate::MAX_FLASH_CONTROLLERS)
             || (self.remap_both && self.remap.is_none())
             || (self.security && self.remap.is_some())
         {
@@ -98,7 +98,7 @@ impl LegacyImage {
 impl PreparedImage {
     pub fn validate(&self) -> Result<(), DldError> {
         let len = checked_len(self.addr, self.data.len())?;
-        if self.chip.is_some_and(|n| n > 1)
+        if self.chip.is_some_and(|n| n >= crate::MAX_FLASH_CONTROLLERS)
             || (self.remap_both && self.remap.is_none())
             || (self.security && self.remap.is_some())
         {

@@ -7,6 +7,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+mod flash;
 mod operations;
 
 #[derive(Clone, Default)]
@@ -32,6 +33,7 @@ pub struct DldContext<T: Transport> {
     pub comm_state: CommState,
     pub send_seq: u8,
     pub programmer_version: u16,
+    pub flash_controllers: Option<crate::FlashControllers>,
     pub current_chip: Option<u8>,
     pub current_dual_mode: Option<crate::DualChipMode>,
     pub do_reboot: bool,
@@ -52,6 +54,7 @@ impl<T: Transport> DldContext<T> {
             comm_state: CommState::SyncInit,
             send_seq: 0,
             programmer_version: 0,
+            flash_controllers: None,
             current_chip: None,
             current_dual_mode: None,
             do_reboot: false,
@@ -85,6 +88,10 @@ impl<T: Transport> DldContext<T> {
         seq
     }
     pub async fn close(&mut self) -> Result<(), DldError> {
+        self.flash_controllers = None;
+        self.current_chip = None;
+        self.current_dual_mode = None;
+        self.programmer_version = 0;
         self.transport.close().await
     }
 
@@ -173,9 +180,19 @@ impl<T: Transport> DldContext<T> {
         kind: MsgType,
         data: &[u8],
     ) -> Result<Vec<u8>, DldError> {
+        self.request_with_timeout(state, kind, data, self.timeout_ms)
+            .await
+    }
+    async fn request_with_timeout(
+        &mut self,
+        state: CommState,
+        kind: MsgType,
+        data: &[u8],
+        timeout_ms: u32,
+    ) -> Result<Vec<u8>, DldError> {
         self.transition(state);
         let seq = self.send_packet(kind, data).await?;
-        let reply = self.matching_reply(kind, seq, self.timeout_ms).await?;
+        let reply = self.matching_reply(kind, seq, timeout_ms).await?;
         Ok(Self::status(&reply, ErrCode::None)?.to_vec())
     }
     pub async fn send_packet_and_ack(
@@ -244,6 +261,10 @@ impl<T: Transport> DldContext<T> {
     }
 
     pub async fn programmer_sync(&mut self) -> Result<(), DldError> {
+        self.flash_controllers = None;
+        self.current_chip = None;
+        self.current_dual_mode = None;
+        self.programmer_version = 0;
         self.transition(CommState::PgmSyncStart);
         let sync = self.recv_reply(self.timeout_ms).await?;
         if sync.msg_type != MsgType::Sync as u8 || sync.payload.len() != 6 {

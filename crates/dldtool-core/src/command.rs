@@ -41,6 +41,13 @@ impl DualChipMode {
 /// A single queued operation to execute on the target BES device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DldCommand {
+    EraseTarget {
+        target: crate::ChipTarget,
+    },
+    ConfigureDualChip {
+        target: crate::ChipTarget,
+        mode: DualChipMode,
+    },
     LegacyImage(crate::image::LegacyImage),
     PreparedImage(crate::image::PreparedImage),
     ImageMagic {
@@ -52,7 +59,7 @@ pub enum DldCommand {
     Burn {
         addr: u32,
         file: PathBuf,
-        /// Target flash chip index (`0` or `1`) for dual-chip setups.
+        /// Controller presence is checked against the programmer's capability bitmap.
         chip: Option<u8>,
         /// Optional custom magic value to write after burning.
         magic: Option<u32>,
@@ -150,6 +157,8 @@ impl DldCommand {
         use crate::DldError;
         let invalid = || DldError::Protocol("invalid command range or options".into());
         let (addr, len, chip) = match self {
+            Self::EraseTarget { target } => return target.validate(true),
+            Self::ConfigureDualChip { target, .. } => return target.validate(false),
             Self::LegacyImage(image) => return image.validate(),
             Self::PreparedImage(image) => return image.validate(),
             Self::ImageMagic { addr, .. } => (*addr, 4, None),
@@ -198,7 +207,10 @@ impl DldCommand {
             _ => (0, 1, None),
         };
         let len = u32::try_from(len).map_err(|_| invalid())?;
-        if len == 0 || addr.checked_add(len - 1).is_none() || chip.is_some_and(|n| n > 1) {
+        if len == 0
+            || addr.checked_add(len - 1).is_none()
+            || chip.is_some_and(|n| n >= crate::MAX_FLASH_CONTROLLERS)
+        {
             return Err(invalid());
         }
         Ok(())
