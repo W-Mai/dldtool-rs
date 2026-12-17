@@ -11,7 +11,7 @@ pub mod state;
 pub mod transport;
 pub use command::{DldCommand, DualChipMode};
 pub use context::{CancellationToken, CommandResult, DldContext};
-pub use protocol::CommState;
+pub use protocol::{CommState, SerialMode};
 pub use transport::Transport;
 pub mod efuse_cmd;
 pub mod error;

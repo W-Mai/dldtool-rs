@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 struct Script {
     input: VecDeque<u8>,
     writes: Vec<Vec<u8>>,
+    unread_at_write: Vec<usize>,
     baud: u32,
     flushes: u32,
 }
@@ -28,6 +29,7 @@ impl Transport for Script {
     }
     async fn write(&mut self, bytes: &[u8]) -> Result<(), DldError> {
         self.writes.push(bytes.to_vec());
+        self.unread_at_write.push(self.input.len());
         Ok(())
     }
     async fn read_exact(&mut self, len: usize, timeout: u32) -> Result<Vec<u8>, DldError> {
@@ -153,6 +155,69 @@ async fn address_erase_queries_size_and_uses_a_separate_timeout() {
 }
 
 #[tokio::test]
+async fn usb_window_waits_for_contiguous_completion_before_sliding() {
+    let mut io = Script::default();
+    io.reply(0x61, 0, &[0]);
+    io.reply(0x62, 0xC2, &[0x60, 1, 0]);
+    io.reply(0x62, 0xC1, &[0x60, 0, 0]);
+    io.reply(0x62, 0xC3, &[0x60, 2, 0]);
+    let mut ctx = DldContext::new(io);
+    ctx.serial_mode = SerialMode::Usb;
+    ctx.burn_file(0x10040000, &vec![0; 8200]).await.unwrap();
+    assert_eq!(ctx.transport.writes[3][2], 0xC2);
+    assert_eq!(ctx.transport.unread_at_write[3], 24);
+    assert_eq!(ctx.transport.writes[5][2], 0xC3);
+    assert_eq!(ctx.transport.unread_at_write[5], 8);
+}
+
+#[tokio::test]
+async fn usb_window_rejects_bad_ack_without_committing_magic() {
+    for (seq, payload) in [
+        (0xC1, vec![0x65, 0, 0]),
+        (0xC1, vec![0x60, 9, 0]),
+        (0xC2, vec![0x60, 0, 0]),
+    ] {
+        let mut io = Script::default();
+        io.reply(0x61, 0, &[0]);
+        io.reply(0x62, seq, &payload);
+        let mut ctx = DldContext::new(io);
+        ctx.serial_mode = SerialMode::Usb;
+        let image = LegacyImage {
+            file: "unused.bin".into(),
+            addr: Some(0x10000000),
+            security: false,
+            chip: None,
+            default_magic: true,
+            auto_magic: None,
+            remap: None,
+            remap_both: false,
+        }
+        .prepare(vec![0; 8200])
+        .unwrap();
+        assert!(
+            ctx.dispatch(&DldCommand::PreparedImage(image))
+                .await
+                .is_err()
+        );
+        assert_eq!(ctx.transport.writes.len(), 5);
+        assert_eq!(ctx.transport.writes[1][1], 0x62);
+        assert_eq!(ctx.transport.writes[3][1], 0x62);
+    }
+}
+
+#[tokio::test]
+async fn old_programmer_rejects_rate_change_before_io() {
+    let mut ctx = DldContext::new(Script::default());
+    ctx.programmer_version = 0x0101;
+    assert!(matches!(
+        ctx.sys_cmd_set_dld_rate(2_000_000).await,
+        Err(DldError::UnsupportedByProgrammerVersion { .. })
+    ));
+    assert!(ctx.transport.writes.is_empty());
+    assert_eq!(ctx.active_baud, 921600);
+}
+
+#[tokio::test]
 async fn ack_errors_stop_without_replaying_writes() {
     for (kind, seq, payload) in [
         (0x84, 0, vec![0x17]),
@@ -188,6 +253,7 @@ async fn baud_ack_sequence_wrap_and_read_results() {
     io.reply(1, 2, &[0, 1]);
     let mut ctx = DldContext::new(io);
     ctx.send_seq = 255;
+    ctx.programmer_version = 0x0102;
     ctx.sys_cmd_set_dld_rate(2_000_000).await.unwrap();
     assert!(ctx.sys_cmd_set_dld_rate(115200).await.is_err());
     assert_eq!(ctx.transport.baud, 2_000_000);

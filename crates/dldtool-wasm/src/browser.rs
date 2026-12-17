@@ -1,7 +1,5 @@
 use crate::{FlashConfig, FlashImage};
-use dldtool_core::{
-    CancellationToken, DldContext, DldError, DualChipMode, ProgrammerBin, Transport,
-};
+use dldtool_core::{CancellationToken, DldContext, DldError, DualChipMode, ProgrammerBin};
 use dldtool_transport::WebSerialTransport;
 use js_sys::Function;
 use std::cell::{Cell, RefCell};
@@ -116,7 +114,7 @@ impl DldTool {
             let ctx = DldContext::new(transport);
             *self.cancellation.borrow_mut() = Some(ctx.cancellation_token());
             lease.context = Some(ctx);
-            lease.ctx().transport.open("", baud_rate).await
+            lease.ctx().open("", baud_rate).await
         }
         .await;
         self.ready.set(false);
@@ -196,7 +194,7 @@ impl DldTool {
             ctx.run_programmer(&programmer).await?;
             ctx.programmer_sync().await?;
             ctx.programmer_config().await?;
-            if config.pgm_rate != 921600 {
+            if config.pgm_rate != ctx.active_baud {
                 ctx.sys_cmd_set_dld_rate(config.pgm_rate).await?;
             }
             if let Some(chip) = &config.dual_chip {

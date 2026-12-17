@@ -9,6 +9,13 @@ use std::time::Duration;
 /// Default read timeout for standard command ACKs and synchronization (`2000` ms).
 pub const DEFAULT_TIMEOUT_MS: u32 = 2000;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SerialMode {
+    #[default]
+    Uart,
+    Usb,
+}
+
 /// Communication state machine values (`comm_state` global in `dldtool`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]

@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use dldtool_cli::cli::Cli;
-use dldtool_core::{CommandResult, DldCommand, DldContext, DldError, ProgrammerBin, Transport};
+use dldtool_core::{CommandResult, DldCommand, DldContext, DldError, ProgrammerBin};
 use dldtool_transport::TokioSerialTransport;
 
 #[tokio::main]
@@ -16,6 +16,7 @@ async fn main() -> Result<()> {
             tracing::Level::INFO
         })
         .init();
+    tracing::debug!(?job.options, mode=?job.options.serial_mode(), "serial options");
     if job.options.dry_run {
         println!(
             "Port: {}\nProgrammer: {}",
@@ -25,7 +26,12 @@ async fn main() -> Result<()> {
         println!(
             "Baud: {} -> {}",
             job.options.baud.unwrap_or(921600),
-            job.options.pgm_rate.unwrap_or(921600)
+            job.options.pgm_rate.or(job.options.baud).unwrap_or(921600)
+        );
+        println!(
+            "Serial mode: {:?}; layout override: {:?}",
+            job.options.serial_mode(),
+            job.options.sec_boot_ver
         );
         for (index, command) in job.commands.iter().enumerate() {
             println!("{}: {command:?}", index + 1);
@@ -45,9 +51,10 @@ async fn main() -> Result<()> {
         !irreversible || job.options.yes,
         "this operation requires --yes; inspect --dry-run first"
     );
-    let programmer = ProgrammerBin::parse(
+    let programmer = ProgrammerBin::parse_with_version(
         &std::fs::read(&job.endpoint.programmer)
             .with_context(|| format!("read programmer {}", job.endpoint.programmer.display()))?,
+        job.options.sec_boot_ver,
     )?;
     let commands = DldCommand::resolve_files(&job.commands)?;
     let mut ctx = DldContext::new(TokioSerialTransport::new());
@@ -59,10 +66,10 @@ async fn main() -> Result<()> {
     } else {
         job.options.retry.unwrap_or(3)
     };
-    ctx.pgm_rate = job.options.pgm_rate.unwrap_or(921600);
+    ctx.pgm_rate = job.options.pgm_rate.or(job.options.baud).unwrap_or(921600);
+    ctx.serial_mode = job.options.serial_mode();
     ctx.sector_size = job.options.sector_size_kib.unwrap_or(4) * 1024;
-    ctx.transport
-        .open(&job.endpoint.port, job.options.baud.unwrap_or(921600))
+    ctx.open(&job.endpoint.port, job.options.baud.unwrap_or(921600))
         .await?;
     tracing::info!(port=%job.endpoint.port, operations=commands.len(), "connected");
     let cancel = ctx.cancellation_token();

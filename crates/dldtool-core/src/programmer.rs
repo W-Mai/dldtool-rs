@@ -29,11 +29,19 @@ pub struct ProgrammerBin {
 impl ProgrammerBin {
     /// Parse a `programmer.bin` byte slice.
     pub fn parse(data: &[u8]) -> Result<Self, ProgrammerError> {
+        Self::parse_with_version(data, None)
+    }
+
+    pub fn parse_with_version(data: &[u8], version: Option<u16>) -> Result<Self, ProgrammerError> {
         if data.is_empty() {
             return Err(ProgrammerError::EmptyFile);
         }
 
-        let header = boot_struct::parse_header(data)?;
+        let mut header = boot_struct::parse_header(data)?;
+        if let Some(version) = version.filter(|version| *version != 0) {
+            header.version = version;
+            header.code_offset = boot_struct::programmer_code_offset(version);
+        }
         let code_offset = header.code_offset;
 
         if data.len() <= code_offset + 4 {
@@ -109,6 +117,43 @@ impl From<ProgrammerError> for DldError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_layout_override_changes_code_and_signature_boundaries() {
+        for (version, offset) in [
+            (1u16, 0x41C),
+            (2, 0x128),
+            (3, 0x41C),
+            (4, 0x61C),
+            (5, 0x61C),
+            (0xFFFF, 0x61C),
+        ] {
+            let mut image = vec![0; offset];
+            image[..4].copy_from_slice(&BOOT_MAGIC_NUMBER.to_le_bytes());
+            image[4..6].copy_from_slice(&1u16.to_le_bytes());
+            image[6..8].copy_from_slice(&5u16.to_le_bytes());
+            image.extend([1, 2, 3, 4]);
+            image.extend(0x0410061Cu32.to_le_bytes());
+            let parsed = ProgrammerBin::parse_with_version(&image, Some(version)).unwrap();
+            assert_eq!(parsed.header.version, version);
+            assert_eq!(parsed.header.raw_version, 5);
+            assert_eq!(parsed.code, [1, 2, 3, 4]);
+            assert_eq!(parsed.signature.len(), offset);
+            assert_eq!(parsed.signature[6..8], 5u16.to_le_bytes());
+        }
+        let raw = ProgrammerBin::build_synthetic(0x0410061C, &[1, 2, 3, 4], "");
+        assert_eq!(
+            ProgrammerBin::parse_with_version(&raw, Some(0)).unwrap(),
+            ProgrammerBin::parse(&raw).unwrap()
+        );
+        let mut v1 = vec![0; 0x41C];
+        v1[..4].copy_from_slice(&BOOT_MAGIC_NUMBER.to_le_bytes());
+        v1[6..8].copy_from_slice(&0x0102u16.to_le_bytes());
+        v1[8..12].copy_from_slice(&0x01000204u32.to_le_bytes());
+        v1.extend([1, 2, 3, 4]);
+        v1.extend(0x0410041Cu32.to_le_bytes());
+        assert_eq!(ProgrammerBin::parse(&v1).unwrap().header.version, 1);
+    }
 
     #[test]
     fn test_programmer_parse_synthetic() {

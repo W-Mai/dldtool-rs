@@ -219,9 +219,24 @@ pub fn operation_queue(
                 target: chip.map(ChipTarget::Index).unwrap_or(ChipTarget::All),
             }),
             "--erase-chip" => out.push(C::EraseChip { chip }),
-            "--read32" | "--u4" => out.push(C::Read32 {
+            "--read32" => out.push(C::Read32 {
                 addr: number(value()?)?,
             }),
+            "--u4" => {
+                let fields = value()?
+                    .split('/')
+                    .map(number)
+                    .collect::<Result<Vec<_>>>()?;
+                out.push(match fields.as_slice() {
+                    [addr] => C::Read32 { addr: *addr },
+                    [addr, value, mask] => C::Update32 {
+                        addr: *addr,
+                        value: *value,
+                        mask: *mask,
+                    },
+                    _ => bail!("--u4 expects ADDRESS or ADDRESS/VALUE/MASK"),
+                });
+            }
             "--write32" | "--w4" | "--update32" => {
                 let parts = value()?
                     .split('/')
@@ -276,16 +291,20 @@ pub fn operation_queue(
             "--reboot" => out.push(C::Reboot),
             "--shutdown" => out.push(C::Shutdown),
             "--ramrun" => out.push(C::Ramrun),
-            "--baud" => options.baud = Some(number(value()?)?),
+            "--sec-boot-ver" => options.sec_boot_ver = Some(number(value()?)?.try_into()?),
+            "--force-uart" => options.force_uart = true,
+            "--force-usb" => options.force_usb = true,
+            "--waddr" => options.waddr = true,
+            "--baud" | "-b" => options.baud = Some(number(value()?)?),
             "--pgm-rate" => options.pgm_rate = Some(number(value()?)?),
             "--sector-size-kib" => options.sector_size_kib = Some(number(value()?)?),
             "--retry" => options.retry = Some(number(value()?)?),
             "--no-retry" => options.no_retry = true,
-            "--no-sync" | "-b" => options.no_sync = true,
+            "--no-sync" => options.no_sync = true,
             "--no-shutdown" => options.no_shutdown = true,
             "--dry-run" => options.dry_run = true,
             "--yes" => options.yes = true,
-            "--verbose" | "-v" => options.verbose = true,
+            "--verbose" | "--usb-verbose" | "-v" => options.verbose = true,
             "--addr" if legacy.is_some() => {
                 ensure!(addr.is_none(), "unconsumed --addr");
                 addr = Some(number(value()?)?);

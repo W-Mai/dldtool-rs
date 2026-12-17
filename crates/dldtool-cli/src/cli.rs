@@ -14,7 +14,7 @@ pub struct Cli {
 }
 #[derive(Args, Debug, Clone, Default)]
 pub struct Options {
-    #[arg(long, global = true)]
+    #[arg(short = 'b', long, global = true, value_parser = number)]
     pub baud: Option<u32>,
     #[arg(long, global = true)]
     pub pgm_rate: Option<u32>,
@@ -25,13 +25,21 @@ pub struct Options {
     pub retry: Option<u32>,
     #[arg(long, global = true)]
     pub no_retry: bool,
-    #[arg(short = 'b', long, global = true)]
+    #[arg(long, global = true)]
     pub no_sync: bool,
+    #[arg(long, global = true, value_parser = parse_version)]
+    pub sec_boot_ver: Option<u16>,
+    #[arg(long, global = true, conflicts_with = "force_usb")]
+    pub force_uart: bool,
+    #[arg(long, global = true, conflicts_with = "force_uart")]
+    pub force_usb: bool,
+    #[arg(long, global = true)]
+    pub waddr: bool,
     #[arg(long, global = true)]
     pub reboot: bool,
     #[arg(long, global = true)]
     pub no_shutdown: bool,
-    #[arg(short = 'v', long, global = true)]
+    #[arg(short = 'v', long, visible_alias = "usb-verbose", global = true)]
     pub verbose: bool,
     /// Show the command queue without opening a serial port or reading images.
     #[arg(long, global = true)]
@@ -40,8 +48,27 @@ pub struct Options {
     #[arg(long, global = true)]
     pub yes: bool,
 }
+fn parse_version(value: &str) -> std::result::Result<u16, String> {
+    let value = number(value).map_err(|error| error.to_string())?;
+    u16::try_from(value).map_err(|_| "secure boot version must fit 16 bits".into())
+}
 impl Options {
+    pub fn serial_mode(&self) -> dldtool_core::SerialMode {
+        if self.force_usb {
+            dldtool_core::SerialMode::Usb
+        } else {
+            dldtool_core::SerialMode::Uart
+        }
+    }
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !(self.force_uart && self.force_usb),
+            "--force-uart conflicts with --force-usb"
+        );
+        ensure!(
+            !self.waddr,
+            "--waddr is unsupported: no consuming write path was found in the inspected vendor ELF; use an explicit image address to retain file bytes"
+        );
         ensure!(
             self.baud.unwrap_or(921600) > 0 && self.pgm_rate.unwrap_or(921600) > 0,
             "baud rate must be positive"

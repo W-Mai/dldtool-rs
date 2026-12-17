@@ -179,8 +179,8 @@ impl BootHdr {
 /// Unified parsed `boot_struct` header summary used across all versions (v1..=v5+).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootStruct {
-    /// Detected structure version (`1`, `2`, `3`, `4`, `5`, ...).
-    pub version: u8,
+    /// Selected layout version; raw_version retains the on-disk word.
+    pub version: u16,
     /// Header magic word (`0xBE57EC1C`).
     pub magic: u32,
     /// Security / flag field at offset `0x04`.
@@ -224,17 +224,14 @@ pub fn parse_header(data: &[u8]) -> Result<BootStruct, BootStructError> {
     let ver_field = u16::from_le_bytes([data[6], data[7]]);
     let build_info_start = u32::from_le_bytes([data[12], data[13], data[14], data[15]]);
 
-    // The v1 hash/key bytes occupy the same position as the later version word.
-    let version = if (2..=255).contains(&ver_field) {
-        ver_field as u8
-    } else {
+    // The vendor distinguishes the original RSA header by hash/key and length words together.
+    let lengths = u32::from_le_bytes(data[8..12].try_into().unwrap());
+    let version = if ver_field == 0x0102 && lengths == 0x0100_0204 {
         1
+    } else {
+        ver_field
     };
-    let code_offset = match version {
-        1 | 3 => 0x41C,
-        2 => 0x128,
-        _ => 0x61C,
-    };
+    let code_offset = programmer_code_offset(version);
 
     Ok(BootStruct {
         version,
@@ -244,6 +241,14 @@ pub fn parse_header(data: &[u8]) -> Result<BootStruct, BootStructError> {
         build_info_start,
         code_offset,
     })
+}
+
+pub const fn programmer_code_offset(version: u16) -> usize {
+    match version {
+        1 | 3 => CODE_OFFSET_V1,
+        2 => CODE_OFFSET_V2,
+        _ => CODE_OFFSET_V4,
+    }
 }
 
 /// Trailing build metadata extracted from a `programmer.bin` binary.
@@ -391,7 +396,7 @@ mod tests {
             for flag in [0u16, 1] {
                 buf[4..6].copy_from_slice(&flag.to_le_bytes());
                 let header = parse_header(&buf).unwrap();
-                assert_eq!(header.version, version as u8);
+                assert_eq!(header.version, version);
                 assert_eq!(header.code_offset, offset);
             }
         }

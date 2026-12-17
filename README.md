@@ -56,7 +56,22 @@ Modern `burn --image ADDR:FILE` and `run --burn ADDR:FILE` remain raw, explicitl
 
 Controller information is negotiated as count, boot index and an eight-bit valid map. Indices above 1 are supported when advertised; holes and out-of-range indices are rejected. Older programmers through `0x0103` use the vendor single-controller fallback. Indexed erase uses the extended payload from `0x0103`; address erase and both dual-chip forms require `0x0105`. Targets and version requirements for the complete queue are checked after negotiation, before destructive operations. Erase waits use queried Flash size and the vendor five-minutes-per-4-MiB timeout; writes are still never replayed automatically. All erase forms require `--yes`.
 
-Unknown/unimplemented Legacy options fail explicitly. This is not a claim of byte-for-byte compatibility with every vendor CLI switch. Programmer-version overrides and further transport-mode options remain separate compatibility work; do not substitute the vendor's short options without checking this CLI's help.
+### Basic serial options and explicit limitations
+
+| Option | Implemented behavior |
+|---|---|
+| `-b BAUD`, `--baud BAUD` | Initial serial rate. `-b` is **not** a no-sync alias. |
+| `--no-sync` | Skip the initial ROM handshake only. |
+| `--pgm-rate BAUD` | Change programmer rate after a successful ACK; omitted values inherit the initial rate. Requires programmer `0x0102` or later when a change is needed. |
+| `--sec-boot-ver VERSION` | Override host CODE/SIG layout selection. Zero uses header detection; v1/v3 use `0x41C`, v2 `0x128`, later layouts `0x61C`. The raw header and ROM signature checks are unchanged. |
+| `--force-uart` | Select conservative one-sector-at-a-time ACK pacing (also the default). |
+| `--force-usb` | Select a bounded two-sector serial window with sector/sequence validation and out-of-order ACK support. Mutually exclusive with `--force-uart`. |
+| `-v`, `--verbose`, `--usb-verbose` | Enable actual debug diagnostics. The USB spelling is a functional alias here, although the inspected vendor setter was empty. |
+| `--w4 ADDRESS/VALUE` | Queue a four-byte memory write. |
+| `--u4 ADDRESS/VALUE/MASK` | Queue a masked memory update. `--u4 ADDRESS` remains a Rust compatibility extension for reading, not the vendor syntax. |
+| `--waddr` | Explicitly rejected before I/O: the inspected ELF sets and stores this flag but has no consuming write path. No write semantics are invented. Use an explicit image address when the entire file must be preserved. |
+
+Forced USB is a scheduling choice over the same serial framing, **not** a `TYPE_CONN`, Bluetooth or native USB download implementation. UART uses stricter stop-and-wait pacing rather than reproducing every vendor timing heuristic. Both modes retain the same data frames and CRC validation. This tool keeps explicit queue ordering and the existing mode-6 RAM-run policy; it does not pretend to be the vendor's positional parser. The default sector size remains 4 KiB; choose `--sector-size-kib 32` to request the inspected vendor default. Unsupported/unknown flags fail clearly. No physical-device timing or USB driver behavior has been validated.
 
 ## Browser package
 

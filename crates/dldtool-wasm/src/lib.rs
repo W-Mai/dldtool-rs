@@ -74,7 +74,7 @@ impl FlashConfig {
 }
 #[derive(Serialize)]
 pub struct ImageInfo {
-    pub version: u8,
+    pub version: u16,
     pub code_address: u32,
     pub code_len: usize,
     pub crc32: u32,

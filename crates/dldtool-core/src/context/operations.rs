@@ -23,9 +23,16 @@ impl<T: Transport> DldContext<T> {
         if rate == 0 {
             return Err(DldError::Protocol("baud rate must be positive".into()));
         }
+        if self.programmer_version < 0x0102 {
+            return Err(DldError::UnsupportedByProgrammerVersion {
+                version: self.programmer_version,
+            });
+        }
         self.send_packet_and_ack(MsgType::Sys, &crate::sys_cmd_set_dld_rate_payload(rate))
             .await?;
-        self.transport.set_baud_rate(rate).await
+        self.transport.set_baud_rate(rate).await?;
+        self.active_baud = rate;
+        Ok(())
     }
     pub async fn sys_cmd_reboot(&mut self) -> Result<(), DldError> {
         self.send_packet_and_ack(MsgType::Sys, &[SysCmd::Reboot as u8])
@@ -165,6 +172,9 @@ impl<T: Transport> DldContext<T> {
         self.request(CommState::BurnFileStart, start, &info).await?;
         self.transition(CommState::BurnData);
         progress(0, data.len());
+        if !security && self.serial_mode == crate::SerialMode::Usb {
+            return self.burn_usb_window(data, progress).await;
+        }
         for (index, chunk) in data.chunks(sector_size).enumerate() {
             self.check_cancelled()?;
             let seq = if security {
@@ -399,7 +409,7 @@ impl<T: Transport> DldContext<T> {
         self.programmer_sync().await?;
         self.programmer_config().await?;
         self.preflight_device_commands(&commands)?;
-        if self.pgm_rate != 921600 {
+        if self.pgm_rate != self.active_baud {
             self.sys_cmd_set_dld_rate(self.pgm_rate).await?;
         }
         let mut results = Vec::with_capacity(commands.len());

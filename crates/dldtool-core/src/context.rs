@@ -9,6 +9,7 @@ use std::sync::{
 
 mod flash;
 mod operations;
+mod usb;
 
 #[derive(Clone, Default)]
 pub struct CancellationToken(Arc<AtomicBool>);
@@ -40,6 +41,8 @@ pub struct DldContext<T: Transport> {
     pub skip_shutdown: bool,
     pub skip_sync: bool,
     pub pgm_rate: u32,
+    pub active_baud: u32,
+    pub serial_mode: crate::SerialMode,
     pub sector_size: u32,
     pub sync_retries: u32,
     pub timeout_ms: u32,
@@ -61,6 +64,8 @@ impl<T: Transport> DldContext<T> {
             skip_shutdown: false,
             skip_sync: false,
             pgm_rate: 921600,
+            active_baud: 921600,
+            serial_mode: crate::SerialMode::Uart,
             sector_size: 4096,
             sync_retries: 3,
             timeout_ms: DEFAULT_TIMEOUT_MS,
@@ -86,6 +91,11 @@ impl<T: Transport> DldContext<T> {
         let seq = self.send_seq;
         self.send_seq = seq.wrapping_add(1);
         seq
+    }
+    pub async fn open(&mut self, path: &str, baud: u32) -> Result<(), DldError> {
+        self.transport.open(path, baud).await?;
+        self.active_baud = baud;
+        Ok(())
     }
     pub async fn close(&mut self) -> Result<(), DldError> {
         self.flash_controllers = None;
