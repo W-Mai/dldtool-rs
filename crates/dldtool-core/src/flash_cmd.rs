@@ -195,11 +195,7 @@ pub const fn flash_cmd_disable_remap_payload() -> [u8; 1] {
 
 /// Build the 4-byte payload for `FLASH_CMD_SET_DUAL_CHIP`
 /// (`[0x61, id:u8, dual_flash:u8, dual_sec_reg:u8]`).
-pub const fn flash_cmd_set_dual_chip_payload(
-    id: u8,
-    dual_flash: u8,
-    dual_sec_reg: u8,
-) -> [u8; 4] {
+pub const fn flash_cmd_set_dual_chip_payload(id: u8, dual_flash: u8, dual_sec_reg: u8) -> [u8; 4] {
     [FlashCmd::SetDualChip as u8, id, dual_flash, dual_sec_reg]
 }
 

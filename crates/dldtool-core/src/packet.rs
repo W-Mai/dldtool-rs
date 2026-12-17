@@ -400,7 +400,10 @@ mod tests {
         let payload = [0xD1, 0x80, 0x84, 0x1E, 0x00];
         let pkt = Packet::new(0x00, 0x01, &payload).unwrap();
         let wire = pkt.to_bytes();
-        assert_eq!(&wire[..9], &[0xBE, 0x00, 0x01, 0x05, 0xD1, 0x80, 0x84, 0x1E, 0x00]);
+        assert_eq!(
+            &wire[..9],
+            &[0xBE, 0x00, 0x01, 0x05, 0xD1, 0x80, 0x84, 0x1E, 0x00]
+        );
         let parsed = Packet::parse(&wire).unwrap();
         assert_eq!(parsed.payload, payload);
     }

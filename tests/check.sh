@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+cargo +stable fmt --all -- --check
 RUSTFLAGS="-D warnings" cargo test --workspace --all-targets
 cargo +stable clippy --workspace --all-targets -- -D warnings
 cargo +stable clippy -p dldtool-wasm --target wasm32-unknown-unknown -- -D warnings
