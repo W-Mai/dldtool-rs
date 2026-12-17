@@ -4,6 +4,8 @@ pub mod boot_struct;
 pub mod checksum;
 pub mod command;
 pub mod context;
+pub mod image;
+pub use image::{LegacyImage, MagicWrite, PreparedImage};
 pub mod protocol;
 pub mod state;
 pub mod transport;

@@ -167,7 +167,11 @@ impl<T: Transport> DldContext<T> {
         if !matches!(self.sector_size, 4096 | 16384 | 32768 | 65536 | 131072) {
             return Err(DldError::Protocol("unsupported sector size".into()));
         }
-        let sector_size = self.sector_size as usize;
+        let sector_size = if security {
+            data.len()
+        } else {
+            self.sector_size as usize
+        };
         if data.len().div_ceil(sector_size) > u16::MAX as usize {
             return Err(DldError::from_err_code(ErrCode::SectorSeqOverflow as u8));
         }
@@ -178,13 +182,17 @@ impl<T: Transport> DldContext<T> {
         };
         let mut info = addr.to_le_bytes().to_vec();
         info.extend(len.to_le_bytes());
-        info.extend(self.sector_size.to_le_bytes());
+        info.extend(if security { 0 } else { self.sector_size }.to_le_bytes());
         self.request(CommState::BurnFileStart, start, &info).await?;
         self.transition(CommState::BurnData);
         progress(0, data.len());
         for (index, chunk) in data.chunks(sector_size).enumerate() {
             self.check_cancelled()?;
-            let seq = 0xC1u8.wrapping_add(index as u8);
+            let seq = if security {
+                self.next_seq()
+            } else {
+                0xC1u8.wrapping_add(index as u8)
+            };
             let mut header = (chunk.len() as u32).to_le_bytes().to_vec();
             header.extend(crate::crc32(chunk).to_le_bytes());
             header.extend((index as u16).to_le_bytes());
@@ -202,6 +210,43 @@ impl<T: Transport> DldContext<T> {
         self.transition(CommState::CmdDone);
         Ok(())
     }
+    async fn burn_prepared(&mut self, image: &crate::PreparedImage) -> Result<(), DldError> {
+        let data = image.masked_data()?;
+        let len = data.len() as u32;
+        if let Some(offset) = image.remap {
+            self.send_packet_and_ack(
+                MsgType::FlashCmd,
+                &flash_cmd_enable_remap_payload(image.addr, len, offset, image.remap_both),
+            )
+            .await?;
+        }
+        let mut result = if image.security {
+            self.sec_reg_burn(image.addr, &data).await
+        } else {
+            self.burn_file(image.addr, &data).await
+        };
+        if result.is_ok() {
+            for write in &image.magic {
+                let payload = if image.security {
+                    flash_cmd_sec_reg_burn_payload(write.addr, &write.value.to_le_bytes())
+                } else {
+                    flash_cmd_burn_data_payload(write.addr, &write.value.to_le_bytes())
+                };
+                result = self.send_packet_and_ack(MsgType::FlashCmd, &payload).await;
+                if result.is_err() {
+                    break;
+                }
+            }
+        }
+        if image.remap.is_some() && !self.cancellation.is_cancelled() {
+            let cleanup = self
+                .send_packet_and_ack(MsgType::FlashCmd, &flash_cmd_disable_remap_payload())
+                .await;
+            result = result.and(cleanup);
+        }
+        result
+    }
+
     async fn burn_options(
         &mut self,
         addr: u32,
@@ -257,6 +302,15 @@ impl<T: Transport> DldContext<T> {
         self.check_cancelled()?;
         command.validate()?;
         match command {
+            DldCommand::PreparedImage(image) => {
+                self.select_chip(image.chip, image.security).await?;
+                self.burn_prepared(image).await?;
+            }
+            DldCommand::LegacyImage(_) | DldCommand::ImageMagic { .. } => {
+                return Err(DldError::Protocol(
+                    "prepare the complete image queue before dispatch".into(),
+                ));
+            }
             DldCommand::BurnBytes {
                 addr,
                 data,
@@ -341,10 +395,14 @@ impl<T: Transport> DldContext<T> {
         }
         for command in &commands {
             command.validate()?;
-            if let DldCommand::BurnBytes { data, .. } | DldCommand::SecBurnBytes { data, .. } =
-                command
-                && data.len().div_ceil(self.sector_size as usize) > u16::MAX as usize
-            {
+            let flash_data = match command {
+                DldCommand::BurnBytes { data, .. } => Some(data),
+                DldCommand::PreparedImage(image) if !image.security => Some(&image.data),
+                _ => None,
+            };
+            if flash_data.is_some_and(|data| {
+                data.len().div_ceil(self.sector_size as usize) > u16::MAX as usize
+            }) {
                 return Err(DldError::from_err_code(ErrCode::SectorSeqOverflow as u8));
             }
         }

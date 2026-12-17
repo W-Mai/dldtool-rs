@@ -19,6 +19,80 @@ async fn reply(io: &mut LoopbackTransport, kind: u8, seq: u8, data: &[u8]) {
     }
 }
 #[tokio::test]
+async fn legacy_image_wire_bytes_defer_magic_and_never_send_the_address_trailer() {
+    for security in [false, true] {
+        for fail in [false, true] {
+            let addr = if security {
+                0x00100000u32
+            } else {
+                0x10000000u32
+            };
+            let original = vec![0xA5; if security { 4101 } else { 12 }];
+            let mut file = original.clone();
+            file.extend(addr.to_le_bytes());
+            let image = LegacyImage {
+                file: "image.bin".into(),
+                addr: None,
+                security,
+                chip: None,
+                default_magic: true,
+                auto_magic: None,
+                remap: None,
+                remap_both: false,
+            }
+            .prepare(file)
+            .unwrap();
+            let (host, mut device) = LoopbackTransport::pair();
+            let mut ctx = DldContext::new(host);
+            let simulator = async {
+                let start_kind = if security { 0x67 } else { 0x61 };
+                let data_kind = if security { 0x68 } else { 0x62 };
+                let start = receive(&mut device, start_kind).await;
+                assert_eq!(&start.payload[..4], &addr.to_le_bytes());
+                assert_eq!(&start.payload[4..8], &(original.len() as u32).to_le_bytes());
+                assert_eq!(
+                    &start.payload[8..],
+                    &if security { 0u32 } else { 4096 }.to_le_bytes()
+                );
+                reply(&mut device, start_kind, start.seq, &[0]).await;
+                let header = receive(&mut device, data_kind).await;
+                assert_eq!(header.seq, if security { 1 } else { 0xC1 });
+                assert_eq!(&header.payload[..4], &(original.len() as u32).to_le_bytes());
+                let bytes = device.read_exact(original.len(), 500).await.unwrap();
+                assert_eq!(&bytes[..4], &[0xFF; 4]);
+                assert_eq!(&bytes[4..], &original[4..]);
+                assert_eq!(&header.payload[4..8], &crc32(&bytes).to_le_bytes());
+                reply(
+                    &mut device,
+                    data_kind,
+                    header.seq,
+                    &[if fail { 0x65 } else { 0x60 }, 0, 0],
+                )
+                .await;
+                if !fail {
+                    let magic = receive(&mut device, 0x65).await;
+                    assert_eq!(magic.payload[0], if security { 0x42 } else { 0x22 });
+                    assert_eq!(&magic.payload[1..5], &addr.to_le_bytes());
+                    assert_eq!(&magic.payload[5..], &BOOT_MAGIC_NUMBER.to_le_bytes());
+                    reply(&mut device, 0x65, magic.seq, &[0]).await;
+                }
+                assert!(
+                    device.read_exact(1, 500).await.is_err(),
+                    "unexpected extra data or magic"
+                );
+            };
+            let sender = async {
+                let result = ctx.dispatch(&DldCommand::PreparedImage(image)).await;
+                ctx.close().await.unwrap();
+                result
+            };
+            let (result, ()) = tokio::join!(sender, simulator);
+            assert_eq!(result.is_err(), fail);
+        }
+    }
+}
+
+#[tokio::test]
 async fn complete_rom_download_burn_read_and_reboot() {
     let (host, mut device) = LoopbackTransport::pair();
     let code = vec![0xAA; 123];

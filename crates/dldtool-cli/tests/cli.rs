@@ -14,7 +14,13 @@ fn declarative_run_legacy_and_task_burn_have_parity() {
     ])
     .unwrap();
     assert_eq!(a.commands, b.commands);
-    assert_eq!(a.commands, c.commands);
+    let C::LegacyImage(image) = &c.commands[0] else {
+        panic!("expected a legacy image")
+    };
+    let prepared = image.prepare(vec![1, 2, 3, 4]).unwrap();
+    assert_eq!(prepared.addr, 0x1000);
+    assert_eq!(prepared.data, [1, 2, 3, 4]);
+    assert!(prepared.magic.is_empty());
     let text = "[device]\nprogrammer='pgm.bin'\n[[task]]\nname='flash'\n[[task.ops]]\nkind='burn'\naddr='0x1000'\nfile='fw.bin'\n";
     let (_, d, _) = task::parse(text, "flash", Path::new("")).unwrap();
     assert_eq!(a.commands, d);
@@ -135,7 +141,7 @@ fn malformed_numbers_options_and_overflows_fail() {
         vec!["burn", "COM3", "p", "--image", "0x10:"],
         vec!["burn", "COM3", "p", "--image", "16:f,remap-both"],
         vec!["legacy", "1", "COM3", "p", "--addr", "1"],
-        vec!["legacy", "1", "COM3", "p", "fw.bin"],
+        vec!["legacy", "1", "COM3", "p", "--sec-addr", "16"],
         vec!["--sector-size-kib", "3", "ramrun", "COM3", "p"],
     ] {
         assert!(compile(&args).is_err(), "{args:?}");

@@ -26,7 +26,24 @@ The declarative commands are `burn`, `erase-sector`, `erase-chip`, `sec-burn`, `
 - `--retry` bounds ROM synchronization retries only. Writes are never replayed automatically after uncertain completion.
 - `--no-sync` skips only the initial ROM handshake, not programmer download.
 - `--reboot` finalizes with reboot; otherwise shutdown is the default. `--no-shutdown` or `ramrun` leaves the programmer running.
-- Legacy mode requires explicit `--addr` for each image and rejects unknown options. It is **not** a drop-in implementation of every vendor CLI switch or implicit address heuristic. `-M` applies the boot magic to the next image; `--auto-magic VALUE` selects a custom value.
+- Legacy uses the new `legacy MODE PORT PROGRAMMER [OPERATIONS]` interface, not the vendor tool's positional interface. In the vendor example `dldtool.exe 6 programmer.bin ...`, `6` is the COM port number, **not** a mode. The explicit mode in this Rust interface is separate; mode 6 keeps RAM-run as its initial policy.
+
+### Legacy serial image options
+
+| Options | Behavior |
+|---|---|
+| `--addr ADDRESS`, bare file | Address applies to the next Flash file only. Without it, the last little-endian word supplies the address and is removed from the payload. |
+| `--sec-addr ADDRESS`, `--sec-file FILE` | Independent next-security-image address. A missing address uses and removes the file's trailing address word. |
+| `-M`, `--auto-magic VALUE` | Apply the default boot magic or a custom value to the next Flash/security file only. |
+| `--no-default-magic`, `--no-sec-default-magic` | Global policy for all Legacy images in the corresponding address space, including files earlier in argv. |
+| `-m ADDRESS[/VALUE]`, `--sec-magic ADDRESS[/VALUE]` | Attach a post-write marker to a covering Flash/security image; omitted values use `0xBE57EC1C`. Uncovered or partially covered words fail preparation. |
+| `--remap OFFSET`, `--remap-both OFFSET` | Apply to the next Flash image only; security-register images do not consume these modifiers. |
+
+Default markers use `0xBE57EC1C` at Flash addresses with `(addr & 0x03FFFFFF) == 0` and security-register addresses with `(addr & 0x000FFFFF) == 0`. At those bases the vendor default policy takes precedence over custom markers; disable the respective default policy to use a custom value there. Planned marker words are masked to `0xFF` during data transfer and written only after successful data ACKs. Entire queues are loaded and validated before the first device write; a late malformed image or invalid marker aborts preparation.
+
+Modern `burn --image ADDR:FILE` and `run --burn ADDR:FILE` remain raw, explicitly addressed operations: no implicit trailer stripping or Legacy default markers are added. Explicitly addressed Legacy files also retain all bytes. Implicit Flash trailer stripping is a deliberate safety difference from the inspected vendor Flash path, which reads the tail address without reducing the stored length. Security-register transfers use one raw data block and a zero START reserved field rather than Flash sector chunking.
+
+Unknown/unimplemented Legacy options fail explicitly. This is not a claim of byte-for-byte compatibility with every vendor CLI switch. Chip-address selection, programmer-version overrides and further transport-mode options are separate compatibility work; do not substitute the vendor's short options without checking this CLI's help.
 
 ## Browser package
 

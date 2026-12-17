@@ -41,6 +41,13 @@ impl DualChipMode {
 /// A single queued operation to execute on the target BES device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DldCommand {
+    LegacyImage(crate::image::LegacyImage),
+    PreparedImage(crate::image::PreparedImage),
+    ImageMagic {
+        security: bool,
+        addr: u32,
+        value: u32,
+    },
     /// Burn a firmware file from disk at `addr`.
     Burn {
         addr: u32,
@@ -70,7 +77,9 @@ pub enum DldCommand {
         chip: Option<u8>,
     },
     /// Erase an entire flash chip.
-    EraseChip { chip: Option<u8> },
+    EraseChip {
+        chip: Option<u8>,
+    },
     /// Burn security register data from a file.
     SecBurn {
         addr: u32,
@@ -90,23 +99,46 @@ pub enum DldCommand {
         chip: Option<u8>,
     },
     /// Lock a security register range permanently.
-    SecLock { addr: u32, len: u32 },
+    SecLock {
+        addr: u32,
+        len: u32,
+    },
     /// Write a 32-bit magic word into a security register address.
-    SecMagic { addr: u32, value: u32 },
+    SecMagic {
+        addr: u32,
+        value: u32,
+    },
     /// Load and run `programmer.bin` in RAM without performing flash operations.
     Ramrun,
     /// Read a 16-bit eFuse page.
-    EfuseRead { page: u8 },
+    EfuseRead {
+        page: u8,
+    },
     /// Program a 16-bit eFuse page.
-    EfuseWrite { page: u8, value: u16 },
+    EfuseWrite {
+        page: u8,
+        value: u16,
+    },
     /// Read a 32-bit word from memory.
-    Read32 { addr: u32 },
+    Read32 {
+        addr: u32,
+    },
     /// Write a 32-bit word to memory.
-    Write32 { addr: u32, value: u32 },
+    Write32 {
+        addr: u32,
+        value: u32,
+    },
     /// Read-modify-write a 32-bit word in memory using `mask`.
-    Update32 { addr: u32, value: u32, mask: u32 },
+    Update32 {
+        addr: u32,
+        value: u32,
+        mask: u32,
+    },
     /// Configure dual-chip flash mode for subsequent operations.
-    SetDualChip { chip: u8, mode: DualChipMode },
+    SetDualChip {
+        chip: u8,
+        mode: DualChipMode,
+    },
     /// Reboot the target chip after operations complete.
     Reboot,
     /// Shutdown the target chip after operations complete.
@@ -118,6 +150,9 @@ impl DldCommand {
         use crate::DldError;
         let invalid = || DldError::Protocol("invalid command range or options".into());
         let (addr, len, chip) = match self {
+            Self::LegacyImage(image) => return image.validate(),
+            Self::PreparedImage(image) => return image.validate(),
+            Self::ImageMagic { addr, .. } => (*addr, 4, None),
             Self::BurnBytes {
                 addr,
                 data,
@@ -171,34 +206,7 @@ impl DldCommand {
 
     /// Resolve every input before the first device write, including later queue entries.
     pub fn resolve_files(commands: &[Self]) -> Result<Vec<Self>, crate::DldError> {
-        commands
-            .iter()
-            .map(|command| {
-                Ok(match command {
-                    Self::Burn {
-                        addr,
-                        file,
-                        chip,
-                        magic,
-                        remap,
-                        remap_both,
-                    } => Self::BurnBytes {
-                        addr: *addr,
-                        data: std::fs::read(file)?,
-                        chip: *chip,
-                        magic: *magic,
-                        remap: *remap,
-                        remap_both: *remap_both,
-                    },
-                    Self::SecBurn { addr, file, chip } => Self::SecBurnBytes {
-                        addr: *addr,
-                        data: std::fs::read(file)?,
-                        chip: *chip,
-                    },
-                    other => other.clone(),
-                })
-            })
-            .collect()
+        crate::image::prepare_commands(commands)
     }
 }
 

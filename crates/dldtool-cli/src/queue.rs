@@ -111,6 +111,8 @@ pub fn operation_queue(
     };
     let mut i = 0;
     let (mut addr, mut magic, mut remap, mut both, mut chip) = (None, None, None, false, None);
+    let mut sec_addr = None;
+    let (mut no_default_magic, mut no_sec_default_magic) = (false, false);
     while i < args.len() {
         let flag = args[i].as_str();
         i += 1;
@@ -122,6 +124,37 @@ pub fn operation_queue(
             Ok(v)
         };
         match flag {
+            "-m" | "--sec-magic" if legacy.is_some() => {
+                let argument = value()?;
+                let (addr, value) = if argument.contains('/') {
+                    pair(argument)?
+                } else {
+                    (number(argument)?, dldtool_core::BOOT_MAGIC_NUMBER)
+                };
+                out.push(C::ImageMagic {
+                    security: flag == "--sec-magic",
+                    addr,
+                    value,
+                });
+            }
+            "--sec-addr" if legacy.is_some() => {
+                ensure!(sec_addr.is_none(), "unconsumed --sec-addr");
+                sec_addr = Some(number(value()?)?);
+            }
+            "--sec-file" if legacy.is_some() => {
+                out.push(C::LegacyImage(dldtool_core::LegacyImage {
+                    file: value()?.into(),
+                    addr: sec_addr.take(),
+                    security: true,
+                    chip,
+                    default_magic: true,
+                    auto_magic: magic.take(),
+                    remap: None,
+                    remap_both: false,
+                }))
+            }
+            "--no-default-magic" if legacy.is_some() => no_default_magic = true,
+            "--no-sec-default-magic" if legacy.is_some() => no_sec_default_magic = true,
             "--burn" | "--sec-burn" => {
                 let mut command = image(value()?, flag == "--sec-burn")?;
                 match &mut command {
@@ -214,28 +247,23 @@ pub fn operation_queue(
                 both = flag == "--remap-both";
             }
             _ if legacy.is_some() && !flag.starts_with('-') => {
-                let address = addr
-                    .take()
-                    .context("legacy file requires explicit --addr")?;
-                if legacy == Some(4) {
-                    ensure!(
-                        magic.is_none() && remap.is_none(),
-                        "security image cannot use flash modifiers"
-                    );
-                    out.push(C::SecBurn {
-                        addr: address,
-                        file: flag.into(),
-                        chip,
-                    });
+                let security = legacy == Some(4);
+                let address = if security {
+                    sec_addr.take().or_else(|| addr.take())
                 } else {
-                    out.push(C::Burn {
-                        addr: address,
-                        file: flag.into(),
-                        chip,
-                        magic: magic.take(),
-                        remap: remap.take(),
-                        remap_both: both,
-                    });
+                    addr.take()
+                };
+                out.push(C::LegacyImage(dldtool_core::LegacyImage {
+                    addr: address,
+                    file: flag.into(),
+                    chip,
+                    security,
+                    default_magic: true,
+                    auto_magic: magic.take(),
+                    remap: if security { None } else { remap.take() },
+                    remap_both: !security && both,
+                }));
+                if !security {
                     both = false;
                 }
             }
@@ -243,9 +271,18 @@ pub fn operation_queue(
         }
     }
     ensure!(
-        addr.is_none() && magic.is_none() && remap.is_none(),
+        addr.is_none() && sec_addr.is_none() && magic.is_none() && remap.is_none(),
         "unconsumed image modifier"
     );
+    for command in &mut out {
+        if let C::LegacyImage(image) = command {
+            image.default_magic = if image.security {
+                !no_sec_default_magic
+            } else {
+                !no_default_magic
+            };
+        }
+    }
     if out.is_empty() && legacy == Some(3) {
         out.push(C::EraseChip { chip });
     }
