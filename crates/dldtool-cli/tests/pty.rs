@@ -1,0 +1,111 @@
+#![cfg(unix)]
+use dldtool_core::{Packet, ProgrammerBin};
+use std::{
+    path::PathBuf,
+    process::Stdio,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_serial::{SerialPort, SerialStream};
+struct Fixture(PathBuf);
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+async fn receive(port: &mut SerialStream, kind: u8) -> Packet {
+    let mut header = [0; 4];
+    port.read_exact(&mut header).await.unwrap();
+    let mut bytes = header.to_vec();
+    let mut tail = vec![0; header[3] as usize + 1];
+    port.read_exact(&mut tail).await.unwrap();
+    bytes.extend(tail);
+    let packet = Packet::parse_with_checksum_mode(&bytes, true).unwrap();
+    assert_eq!(packet.msg_type, kind);
+    packet
+}
+async fn reply(port: &mut SerialStream, kind: u8, seq: u8, payload: &[u8]) {
+    port.write_all(
+        &Packet::new_with_checksum_mode(kind, seq, payload, true)
+            .unwrap()
+            .to_bytes(),
+    )
+    .await
+    .unwrap();
+}
+#[tokio::test]
+async fn executable_reads_memory_through_a_real_pty() {
+    let root = std::env::temp_dir().join(format!(
+        "dldtool-cli-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let fixture = Fixture(root);
+    let path = fixture.0.join("programmer.bin");
+    std::fs::write(
+        &path,
+        ProgrammerBin::build_synthetic(0x0410061c, &[1, 2, 3, 4], ""),
+    )
+    .unwrap();
+    let (mut device, mut held_slave) = SerialStream::pair().unwrap();
+    held_slave.set_exclusive(false).unwrap();
+    let port = held_slave.name().unwrap();
+    // Keep the PTY alive without retaining the serialport advisory lock.
+    let _slave_lifetime = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&port)
+        .unwrap();
+    drop(held_slave);
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_bes-dldtool"))
+        .args([
+            "--no-sync",
+            "--no-shutdown",
+            "ramrun",
+            &port,
+            path.to_str().unwrap(),
+            "--read32",
+            "0x20000000",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let device_task = async {
+        let info = receive(&mut device, 0x53).await;
+        reply(&mut device, 0x53, info.seq, &[0]).await;
+        let code = receive(&mut device, 0x54).await;
+        assert_eq!(code.seq, 0xA2);
+        let mut raw = [0; 4];
+        device.read_exact(&mut raw).await.unwrap();
+        assert_eq!(raw, [1, 2, 3, 4]);
+        reply(&mut device, 0x54, code.seq, &[0x20]).await;
+        receive(&mut device, 0x55).await;
+        reply(&mut device, 0x50, 0, &[1, 2, 0, 0x10, 0, 0]).await;
+        let config = receive(&mut device, 0x65).await;
+        reply(&mut device, 0x65, config.seq, &[0, 1, 0, 1]).await;
+        let read = receive(&mut device, 1).await;
+        assert_eq!(read.payload, [0, 0, 0, 0x20, 4]);
+        reply(&mut device, 1, read.seq, &[0, 0x78, 0x56, 0x34, 0x12]).await;
+    };
+    let process = async {
+        let output = child.wait_with_output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let (_, output) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(device_task, process)
+    })
+    .await
+    .unwrap();
+    assert!(String::from_utf8_lossy(&output.stdout).contains("ADDR=0x20000000 VAL=0x12345678"));
+}

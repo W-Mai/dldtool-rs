@@ -62,6 +62,7 @@ pub fn image(s: &str, security: bool) -> Result<C> {
     })
 }
 pub fn validate(c: &C) -> Result<()> {
+    c.validate()?;
     match c {
         C::Burn {
             chip,

@@ -114,6 +114,61 @@ pub enum DldCommand {
 }
 
 impl DldCommand {
+    pub fn validate(&self) -> Result<(), crate::DldError> {
+        use crate::DldError;
+        let invalid = || DldError::Protocol("invalid command range or options".into());
+        let (addr, len, chip) = match self {
+            Self::BurnBytes {
+                addr,
+                data,
+                chip,
+                magic,
+                remap,
+                remap_both,
+            } => {
+                let len = u32::try_from(data.len()).map_err(|_| invalid())?;
+                if (*remap_both && remap.is_none()) || (magic.is_some() && len < 4) {
+                    return Err(invalid());
+                }
+                if let Some(offset) = remap {
+                    addr.checked_add(*offset)
+                        .and_then(|a| a.checked_add(len.saturating_sub(1)))
+                        .ok_or_else(invalid)?;
+                }
+                (*addr, len as usize, *chip)
+            }
+            Self::SecBurnBytes { addr, data, chip } => (*addr, data.len(), *chip),
+            Self::EraseSector { addr, len, chip } | Self::SecErase { addr, len, chip } => {
+                (*addr, *len as usize, *chip)
+            }
+            Self::SecLock { addr, len } => (*addr, *len as usize, None),
+            Self::Read32 { addr }
+            | Self::Write32 { addr, .. }
+            | Self::Update32 { addr, .. }
+            | Self::SecMagic { addr, .. } => (*addr, 4, None),
+            Self::EraseChip { chip } => (0, 1, *chip),
+            Self::SetDualChip { chip, .. } => (0, 1, Some(*chip)),
+            Self::Burn {
+                chip,
+                remap,
+                remap_both,
+                ..
+            } => {
+                if *remap_both && remap.is_none() {
+                    return Err(invalid());
+                }
+                (0, 1, *chip)
+            }
+            Self::SecBurn { chip, .. } => (0, 1, *chip),
+            _ => (0, 1, None),
+        };
+        let len = u32::try_from(len).map_err(|_| invalid())?;
+        if len == 0 || addr.checked_add(len - 1).is_none() || chip.is_some_and(|n| n > 1) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     /// Resolve every input before the first device write, including later queue entries.
     pub fn resolve_files(commands: &[Self]) -> Result<Vec<Self>, crate::DldError> {
         commands

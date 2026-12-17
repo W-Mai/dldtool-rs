@@ -142,6 +142,53 @@ async fn sector_crc_length_index_and_progress() {
     assert_eq!(ctx.transport.writes[4], data[4096..]);
 }
 #[tokio::test]
+async fn invalid_later_command_fails_before_any_device_write() {
+    let programmer =
+        ProgrammerBin::parse(&ProgrammerBin::build_synthetic(0x0410061c, &[1, 2, 3], "")).unwrap();
+    let commands = [
+        DldCommand::EraseChip { chip: None },
+        DldCommand::BurnBytes {
+            addr: 0,
+            data: vec![],
+            chip: None,
+            magic: None,
+            remap: None,
+            remap_both: false,
+        },
+    ];
+    let mut ctx = DldContext::new(Script::default());
+    assert!(matches!(
+        ctx.main_loop(&commands, &programmer).await,
+        Err(DldError::Protocol(_))
+    ));
+    assert!(ctx.transport.writes.is_empty());
+}
+
+#[tokio::test]
+async fn secure_signature_transfer_and_fatal_error() {
+    let pgm =
+        ProgrammerBin::parse(&ProgrammerBin::build_synthetic(0x0410061c, &[1, 2, 3], "")).unwrap();
+    let mut io = Script::default();
+    io.reply(0x51, 0, &[0]);
+    io.reply(0x52, 0xA1, &[0]);
+    io.reply(0x53, 1, &[0]);
+    io.reply(0x54, 0xA2, &[0x20]);
+    let mut ctx = DldContext::new(io);
+    ctx.secure_boot = true;
+    ctx.run_programmer(&pgm).await.unwrap();
+    let info = Packet::parse_with_checksum_mode(&ctx.transport.writes[0], true).unwrap();
+    assert_eq!(&info.payload[..2], &0x61Cu16.to_le_bytes());
+    assert_eq!(&info.payload[2..], &crc32(&pgm.signature).to_le_bytes());
+    assert_eq!(ctx.transport.writes[2], pgm.signature);
+    let mut io = Script::default();
+    io.reply(0x51, 0, &[0x17]);
+    let mut ctx = DldContext::new(io);
+    ctx.secure_boot = true;
+    assert!(ctx.run_programmer(&pgm).await.unwrap_err().is_critical());
+    assert_eq!(ctx.transport.writes.len(), 1);
+}
+
+#[tokio::test]
 async fn handshake_and_bounded_retries() {
     let mut io = Script::default();
     io.input.extend(b"boot log\n");

@@ -255,6 +255,7 @@ impl<T: Transport> DldContext<T> {
     }
     pub async fn dispatch(&mut self, command: &DldCommand) -> Result<CommandResult, DldError> {
         self.check_cancelled()?;
+        command.validate()?;
         match command {
             DldCommand::BurnBytes {
                 addr,
@@ -334,6 +335,19 @@ impl<T: Transport> DldContext<T> {
     ) -> Result<Vec<CommandResult>, DldError> {
         self.check_cancelled()?;
         let commands = DldCommand::resolve_files(commands)?;
+        if self.pgm_rate == 0 || !matches!(self.sector_size, 4096 | 16384 | 32768 | 65536 | 131072)
+        {
+            return Err(DldError::Protocol("invalid session configuration".into()));
+        }
+        for command in &commands {
+            command.validate()?;
+            if let DldCommand::BurnBytes { data, .. } | DldCommand::SecBurnBytes { data, .. } =
+                command
+                && data.len().div_ceil(self.sector_size as usize) > u16::MAX as usize
+            {
+                return Err(DldError::from_err_code(ErrCode::SectorSeqOverflow as u8));
+            }
+        }
         if !self.skip_sync {
             self.sync_with_rom().await?;
         }

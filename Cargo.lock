@@ -206,6 +206,7 @@ dependencies = [
  "libc",
  "serde",
  "tokio",
+ "tokio-serial",
  "toml",
  "tracing",
  "tracing-subscriber",

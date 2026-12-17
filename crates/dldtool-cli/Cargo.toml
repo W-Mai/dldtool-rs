@@ -23,3 +23,6 @@ toml = "0.8"
 
 [dev-dependencies]
 libc = "0.2"
+
+[target.'cfg(unix)'.dev-dependencies]
+tokio-serial = "5"
