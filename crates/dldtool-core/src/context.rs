@@ -47,6 +47,14 @@ pub enum CommandResult {
     },
     FlashInfo(crate::FlashInfo),
     SectorInfo(crate::SectorInfo),
+    BulkRead {
+        addr: u32,
+        data: Vec<u8>,
+    },
+    SecRegRead {
+        addr: u32,
+        data: Vec<u8>,
+    },
 }
 
 pub struct DldContext<T: Transport> {

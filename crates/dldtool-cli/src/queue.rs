@@ -148,6 +148,20 @@ pub fn validate(c: &C) -> Result<()> {
             *len > 0 && addr.checked_add(len - 1).is_some(),
             "empty or overflowing range"
         ),
+        C::BulkRead { addr, len } => ensure!(
+            *len > 0 && addr.checked_add(len - 1).is_some(),
+            "empty or overflowing range"
+        ),
+        C::SecRegRead { addr, len, chip } => {
+            ensure!(
+                (1..=16).contains(len) && addr.checked_add(*len as u32 - 1).is_some(),
+                "security-register read length must be 1..=16 and not overflow"
+            );
+            ensure!(
+                chip.is_none_or(|n| n < dldtool_core::MAX_FLASH_CONTROLLERS),
+                "chip must fit the eight-bit controller capability map"
+            );
+        }
         _ => {}
     }
     Ok(())
@@ -288,6 +302,22 @@ pub fn operation_queue(
             "--read32" => out.push(C::Read32 {
                 addr: number(value()?)?,
             }),
+            "--bulk-read" => {
+                let (addr, len) = pair(value()?)?;
+                out.push(C::BulkRead { addr, len });
+            }
+            "--sec-read" | "--sec-reg-read" => {
+                let (addr, len) = pair(value()?)?;
+                ensure!(
+                    (1..=16).contains(&len),
+                    "security-register read length must be 1..=16 bytes"
+                );
+                out.push(C::SecRegRead {
+                    addr,
+                    len: len as u8,
+                    chip,
+                });
+            }
             "--u4" => {
                 let fields = value()?
                     .split('/')

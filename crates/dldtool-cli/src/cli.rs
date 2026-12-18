@@ -122,6 +122,13 @@ pub enum Command {
     SecBurn(Images),
     EraseSector(Ranges),
     SecErase(Ranges),
+    SecRead(Ranges),
+    BulkRead {
+        #[command(flatten)]
+        endpoint: Endpoint,
+        #[arg(long = "range", required = true)]
+        ranges: Vec<String>,
+    },
     EraseChip {
         #[command(flatten)]
         endpoint: Endpoint,
@@ -230,6 +237,35 @@ impl Cli {
                     })
                     .collect::<Result<_>>()?;
                 (args.endpoint, commands)
+            }
+            Command::SecRead(args) => {
+                let commands = args
+                    .ranges
+                    .iter()
+                    .map(|s| {
+                        let (addr, len) = pair(s)?;
+                        ensure!(
+                            (1..=16).contains(&len),
+                            "security-register read length must be 1..=16 bytes"
+                        );
+                        Ok(DldCommand::SecRegRead {
+                            addr,
+                            len: len as u8,
+                            chip: args.chip,
+                        })
+                    })
+                    .collect::<Result<_>>()?;
+                (args.endpoint, commands)
+            }
+            Command::BulkRead { endpoint, ranges } => {
+                let commands = ranges
+                    .iter()
+                    .map(|s| {
+                        let (addr, len) = pair(s)?;
+                        Ok(DldCommand::BulkRead { addr, len })
+                    })
+                    .collect::<Result<_>>()?;
+                (endpoint, commands)
             }
             Command::EraseChip { endpoint, chip } => {
                 (endpoint, vec![DldCommand::EraseChip { chip }])

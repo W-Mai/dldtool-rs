@@ -179,4 +179,71 @@ ops = [
             C::SectorInfo { addr: 0x10002000 },
         ]
     );
+
+    let job = Cli::try_parse_from([
+        "bes-dldtool",
+        "sec-read",
+        "unused",
+        "pgm.bin",
+        "--chip",
+        "1",
+        "--range",
+        "0x1000/16",
+    ])
+    .unwrap()
+    .compile()
+    .unwrap();
+    assert_eq!(
+        job.commands,
+        [C::SecRegRead {
+            addr: 0x1000,
+            len: 16,
+            chip: Some(1)
+        }]
+    );
+
+    let job = Cli::try_parse_from([
+        "bes-dldtool",
+        "bulk-read",
+        "unused",
+        "pgm.bin",
+        "--range",
+        "0x20000000/64",
+    ])
+    .unwrap()
+    .compile()
+    .unwrap();
+    assert_eq!(
+        job.commands,
+        [C::BulkRead {
+            addr: 0x20000000,
+            len: 64
+        }]
+    );
+
+    assert_eq!(
+        parse(&[
+            "--chip",
+            "2",
+            "--sec-read",
+            "0x1000/8",
+            "--bulk-read",
+            "0x30000000/32"
+        ])
+        .unwrap(),
+        [
+            C::SecRegRead {
+                addr: 0x1000,
+                len: 8,
+                chip: Some(2)
+            },
+            C::BulkRead {
+                addr: 0x30000000,
+                len: 32
+            }
+        ]
+    );
+    assert!(parse(&["--sec-read", "0x1000/0"]).is_err());
+    assert!(parse(&["--sec-read", "0x1000/17"]).is_err());
+    assert!(parse(&["--bulk-read", "0x30000000/0"]).is_err());
 }

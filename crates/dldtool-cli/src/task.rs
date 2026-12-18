@@ -77,6 +77,12 @@ enum Operation {
         addr: Word,
         len: Word,
     },
+    #[serde(alias = "sec-reg-read")]
+    SecRead {
+        addr: Word,
+        len: Word,
+        chip: Option<u8>,
+    },
     SecMagic {
         addr: Word,
         value: Word,
@@ -90,6 +96,10 @@ enum Operation {
     },
     Read32 {
         addr: Word,
+    },
+    BulkRead {
+        addr: Word,
+        len: Word,
     },
     Write32 {
         addr: Word,
@@ -167,6 +177,17 @@ impl Operation {
                 addr: addr.0,
                 len: len.0,
             },
+            Self::SecRead { addr, len, chip } => {
+                ensure!(
+                    (1..=16).contains(&len.0),
+                    "security-register read length must be 1..=16 bytes"
+                );
+                C::SecRegRead {
+                    addr: addr.0,
+                    len: len.0 as u8,
+                    chip,
+                }
+            }
             Self::SecMagic { addr, value } => C::SecMagic {
                 addr: addr.0,
                 value: value.0,
@@ -177,6 +198,10 @@ impl Operation {
                 value: value.0.try_into()?,
             },
             Self::Read32 { addr } => C::Read32 { addr: addr.0 },
+            Self::BulkRead { addr, len } => C::BulkRead {
+                addr: addr.0,
+                len: len.0,
+            },
             Self::Write32 { addr, value } => C::Write32 {
                 addr: addr.0,
                 value: value.0,

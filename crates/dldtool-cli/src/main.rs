@@ -152,6 +152,20 @@ async fn main() -> Result<()> {
                     info.requested_addr, info.sector_addr, info.sector_len
                 );
             }
+            CommandResult::BulkRead { addr, data } => {
+                println!(
+                    "[BULK_READ] ADDR=0x{addr:08X} LEN={} DATA={}",
+                    data.len(),
+                    format_hex(&data)
+                );
+            }
+            CommandResult::SecRegRead { addr, data } => {
+                println!(
+                    "[SEC_READ] ADDR=0x{addr:08X} LEN={} DATA={}",
+                    data.len(),
+                    format_hex(&data)
+                );
+            }
             CommandResult::Done => {}
         }
     }

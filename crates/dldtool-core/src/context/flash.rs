@@ -206,7 +206,8 @@ impl<T: Transport> DldContext<T> {
                         | DldCommand::SecBurn { chip, .. }
                         | DldCommand::SecBurnBytes { chip, .. }
                         | DldCommand::EraseSector { chip, .. }
-                        | DldCommand::SecErase { chip, .. } => *chip,
+                        | DldCommand::SecErase { chip, .. }
+                        | DldCommand::SecRegRead { chip, .. } => *chip,
                         DldCommand::PreparedImage(image) => image.chip,
                         DldCommand::LegacyImage(image) => image.chip,
                         _ => None,

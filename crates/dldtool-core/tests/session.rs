@@ -315,6 +315,99 @@ async fn flash_info_old_version_gates_and_malformed_replies_fail_explicitly() {
 }
 
 #[tokio::test]
+async fn bulk_read_and_sec_reg_read_enforce_exact_wire_protocol_and_bounds() {
+    let mut io = Script::default();
+    let bulk_payload: Vec<u8> = (0..5000).map(|i| (i & 0xFF) as u8).collect();
+    io.reply(0x03, 0, &[0]);
+    io.input.extend(&bulk_payload);
+    io.reply(0x65, 1, &[0]);
+    io.reply(0x65, 2, &[0, 0xDE, 0xAD, 0xBE, 0xEF, 0x55]);
+    let mut ctx = DldContext::new(io);
+    ctx.programmer_version = 0x0105;
+    ctx.flash_controllers = Some(FlashControllers::parse(&[2, 0, 0b11]).unwrap());
+
+    assert_eq!(
+        ctx.dispatch(&DldCommand::BulkRead {
+            addr: 0x30000000,
+            len: 5000
+        })
+        .await
+        .unwrap(),
+        CommandResult::BulkRead {
+            addr: 0x30000000,
+            data: bulk_payload,
+        }
+    );
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[0], true)
+            .unwrap()
+            .payload,
+        [0, 0, 0, 0x30, 0x88, 0x13, 0, 0]
+    );
+
+    assert_eq!(
+        ctx.dispatch(&DldCommand::SecRegRead {
+            addr: 0x00001000,
+            len: 5,
+            chip: Some(1),
+        })
+        .await
+        .unwrap(),
+        CommandResult::SecRegRead {
+            addr: 0x00001000,
+            data: vec![0xDE, 0xAD, 0xBE, 0xEF, 0x55],
+        }
+    );
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[1], true)
+            .unwrap()
+            .payload,
+        [0x61, 1, 1, 1]
+    );
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[2], true)
+            .unwrap()
+            .payload,
+        [0x44, 0, 0x10, 0, 0, 5]
+    );
+
+    // Invalid ranges/lengths send nothing.
+    let mut ctx = DldContext::new(Script::default());
+    assert!(ctx.bulk_read(0x20000000, 0).await.is_err());
+    assert!(ctx.bulk_read(u32::MAX, 2).await.is_err());
+    assert!(ctx.sec_reg_read(0x1000, 0).await.is_err());
+    assert!(ctx.sec_reg_read(0x1000, 17).await.is_err());
+    assert!(ctx.sec_reg_read(u32::MAX, 2).await.is_err());
+    assert!(ctx.transport.writes.is_empty());
+
+    // Truncated raw stream, bad ACK status, sequence mismatch, and short sec_reg_read reply fail.
+    let mut truncated = Script::default();
+    truncated.reply(0x03, 0, &[0]);
+    truncated.input.extend([1, 2, 3]);
+    let mut ctx = DldContext::new(truncated);
+    assert!(matches!(
+        ctx.bulk_read(0x30000000, 8).await,
+        Err(DldError::Timeout(2000))
+    ));
+
+    let mut bad_seq = Script::default();
+    bad_seq.reply(0x03, 9, &[0]);
+    let mut ctx = DldContext::new(bad_seq);
+    assert!(matches!(
+        ctx.bulk_read(0x30000000, 4).await,
+        Err(DldError::SeqMismatch {
+            expected: 0,
+            got: 9
+        })
+    ));
+
+    let mut short_sec = Script::default();
+    short_sec.reply(0x65, 0, &[0, 1, 2, 3]);
+    let mut ctx = DldContext::new(short_sec);
+    assert!(ctx.sec_reg_read(0x1000, 4).await.is_err());
+}
+
+#[tokio::test]
 async fn usb_window_waits_for_contiguous_completion_before_sliding() {
     let mut io = Script::default();
     io.reply(0x61, 0, &[0]);

@@ -197,6 +197,10 @@ async fn executable_queries_flash_and_sector_info_through_a_real_pty() {
             "--flash-info",
             "--sector-info",
             "0x10040100",
+            "--bulk-read",
+            "0x20000000/6",
+            "--sec-read",
+            "0x00001000/4",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -241,6 +245,22 @@ async fn executable_queries_flash_and_sector_info_through_a_real_pty() {
             &[0, 0, 0x00, 0x04, 0x10, 0, 0x10, 0, 0],
         )
         .await;
+        let bulk = receive(&mut device, 0x03).await;
+        assert_eq!(bulk.payload, [0, 0, 0, 0x20, 6, 0, 0, 0]);
+        reply(&mut device, 0x03, bulk.seq, &[0]).await;
+        device
+            .write_all(&[0x10, 0x20, 0x30, 0x40, 0x50, 0x60])
+            .await
+            .unwrap();
+        let sec_read = receive(&mut device, 0x65).await;
+        assert_eq!(sec_read.payload, [0x44, 0, 0x10, 0, 0, 4]);
+        reply(
+            &mut device,
+            0x65,
+            sec_read.seq,
+            &[0, 0xCA, 0xFE, 0xBA, 0xBE],
+        )
+        .await;
     };
     let process = async {
         let output = child.wait_with_output().await.unwrap();
@@ -269,6 +289,14 @@ async fn executable_queries_flash_and_sector_info_through_a_real_pty() {
     );
     assert!(
         stdout.contains("[SECTOR_INFO] QUERY=0x10040100 ADDR=0x10040000 LEN=0x00001000"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("[BULK_READ] ADDR=0x20000000 LEN=6 DATA=102030405060"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("[SEC_READ] ADDR=0x00001000 LEN=4 DATA=CAFEBABE"),
         "{stdout}"
     );
 }

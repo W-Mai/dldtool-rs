@@ -125,6 +125,12 @@ pub enum DldCommand {
         addr: u32,
         len: u32,
     },
+    /// Read up to 16 bytes from a security register range (`FLASH_CMD_SEC_REG_READ`).
+    SecRegRead {
+        addr: u32,
+        len: u8,
+        chip: Option<u8>,
+    },
     /// Write a 32-bit magic word into a security register address.
     SecMagic {
         addr: u32,
@@ -144,6 +150,11 @@ pub enum DldCommand {
     /// Read a 32-bit word from memory.
     Read32 {
         addr: u32,
+    },
+    /// Bulk-read an arbitrary byte range from memory/Flash (`TYPE_BULK_READ`).
+    BulkRead {
+        addr: u32,
+        len: u32,
     },
     /// Write a 32-bit word to memory.
     Write32 {
@@ -204,6 +215,13 @@ impl DldCommand {
             }
             Self::SecBurnBytes { addr, data, chip } => (*addr, data.len(), *chip),
             Self::EraseSector { addr, len, chip } | Self::SecErase { addr, len, chip } => {
+                (*addr, *len as usize, *chip)
+            }
+            Self::BulkRead { addr, len } => (*addr, *len as usize, None),
+            Self::SecRegRead { addr, len, chip } => {
+                if *len == 0 || *len > 16 {
+                    return Err(invalid());
+                }
                 (*addr, *len as usize, *chip)
             }
             Self::SecLock { addr, len } => (*addr, *len as usize, None),

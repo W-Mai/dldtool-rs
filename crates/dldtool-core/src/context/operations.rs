@@ -111,6 +111,55 @@ impl<T: Transport> DldContext<T> {
         self.send_packet_and_ack(MsgType::Write, &crate::mem_write32_payload(addr, value))
             .await
     }
+    pub async fn bulk_read(&mut self, addr: u32, len: u32) -> Result<Vec<u8>, DldError> {
+        let len_usize =
+            usize::try_from(len).map_err(|_| DldError::Protocol("range exceeds usize".into()))?;
+        range(addr, len_usize)?;
+        let reply = self
+            .request(
+                CommState::BulkRead,
+                MsgType::BulkRead,
+                &crate::mem_bulk_read_payload(addr, len),
+            )
+            .await?;
+        if !reply.is_empty() {
+            return Err(DldError::Protocol(
+                "bulk-read ACK contains unexpected data".into(),
+            ));
+        }
+        // As verified in vendor bulk_read_cmd (0x94d0) and flash_programmer.o (0x3a6):
+        // after the 1-byte ERR_NONE ACK, the programmer streams raw bytes without a trailing CRC.
+        let mut out = Vec::with_capacity(len_usize);
+        let timeout = burn_data_timeout_ms(len_usize).max(self.timeout_ms);
+        while out.len() < len_usize {
+            self.check_cancelled()?;
+            let chunk_len = (len_usize - out.len()).min(4096);
+            out.extend(self.transport.read_exact(chunk_len, timeout).await?);
+        }
+        self.check_cancelled()?;
+        Ok(out)
+    }
+    pub async fn sec_reg_read(&mut self, addr: u32, len: u8) -> Result<Vec<u8>, DldError> {
+        if len == 0 || len > 16 {
+            return Err(DldError::Protocol(
+                "security-register read length must be 1..=16 bytes".into(),
+            ));
+        }
+        range(addr, len as usize)?;
+        let reply = self
+            .request(
+                CommState::CmdDone,
+                MsgType::FlashCmd,
+                &flash_cmd_sec_reg_read_payload(addr, len),
+            )
+            .await?;
+        if reply.len() != len as usize {
+            return Err(DldError::Protocol(
+                "security-register read reply length mismatch".into(),
+            ));
+        }
+        Ok(reply)
+    }
     pub async fn sec_reg_erase(&mut self, addr: u32, len: u32) -> Result<(), DldError> {
         range(addr, len as usize)?;
         self.send_packet_and_ack(
@@ -396,6 +445,12 @@ impl<T: Transport> DldContext<T> {
                 self.sec_reg_erase(*addr, *len).await?;
             }
             DldCommand::SecLock { addr, len } => self.sec_reg_lock(*addr, *len).await?,
+            DldCommand::SecRegRead { addr, len, chip } => {
+                self.select_chip(*chip, true).await?;
+                let data = self.sec_reg_read(*addr, *len).await?;
+                self.transition(CommState::CmdDone);
+                return Ok(CommandResult::SecRegRead { addr: *addr, data });
+            }
             DldCommand::SecMagic { addr, value } => {
                 self.send_packet_and_ack(
                     MsgType::FlashCmd,
@@ -404,16 +459,19 @@ impl<T: Transport> DldContext<T> {
                 .await?
             }
             DldCommand::Read32 { addr } => {
-                return Ok(CommandResult::Memory {
-                    addr: *addr,
-                    value: self.read_mem32(*addr).await?,
-                });
+                let value = self.read_mem32(*addr).await?;
+                self.transition(CommState::CmdDone);
+                return Ok(CommandResult::Memory { addr: *addr, value });
+            }
+            DldCommand::BulkRead { addr, len } => {
+                let data = self.bulk_read(*addr, *len).await?;
+                self.transition(CommState::CmdDone);
+                return Ok(CommandResult::BulkRead { addr: *addr, data });
             }
             DldCommand::EfuseRead { page } => {
-                return Ok(CommandResult::Efuse {
-                    page: *page,
-                    value: self.efuse_read(*page).await?,
-                });
+                let value = self.efuse_read(*page).await?;
+                self.transition(CommState::CmdDone);
+                return Ok(CommandResult::Efuse { page: *page, value });
             }
             DldCommand::EfuseWrite { page, value } => self.efuse_write(*page, *value).await?,
             DldCommand::Write32 { addr, value } => self.write_mem32(*addr, *value).await?,
