@@ -657,7 +657,9 @@ async fn handshake_and_bounded_retries() {
     io.input.extend(b"boot log\n");
     io.reply(0x50, 7, &[0, 5, 0]);
     io.reply(0x50, 7, &[2, 5, 0]);
-    io.reply(0x60, 0, &[5, 1, 0, 0x10, 0, 0]);
+    // Real BES2800BP RAM programmer emits a 0x10 notification frame before 0x60 sector-size sync.
+    io.reply(0x10, 0, &[0x00, 0x02, 0x03, 0x00, 0x00, 0x00]);
+    io.reply(0x60, 1, &[5, 1, 0, 0xD0, 0x03, 0]);
     io.reply(0x50, 0, &[1, 2, 0, 0x10, 0, 0]);
     let mut ctx = DldContext::new(io);
     ctx.sync_with_rom().await.unwrap();

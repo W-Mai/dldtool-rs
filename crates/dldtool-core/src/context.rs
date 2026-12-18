@@ -155,7 +155,8 @@ impl<T: Transport> DldContext<T> {
     }
 
     pub async fn recv_reply(&mut self, timeout_ms: u32) -> Result<Packet, DldError> {
-        // Bound boot-log scanning even if a target emits bytes forever.
+        // Bound boot-log scanning and asynchronous notification frames.
+        let mut notifications = 0usize;
         for _ in 0..4096 {
             self.check_cancelled()?;
             let prefix = self.transport.read_exact(1, timeout_ms).await?;
@@ -175,6 +176,13 @@ impl<T: Transport> DldContext<T> {
             self.check_cancelled()?;
             let packet = Packet::parse_with_checksum_mode(&frame, true)?;
             check_msg_hdr(self.comm_state, packet.msg_type, packet.payload.len() as u8)?;
+            if packet.msg_type == MsgType::Notif as u8 {
+                notifications += 1;
+                if notifications >= 32 {
+                    return Err(DldError::Protocol("notification flood".into()));
+                }
+                continue;
+            }
             return Ok(packet);
         }
         Err(DldError::SyncError("too much serial noise".into()))
