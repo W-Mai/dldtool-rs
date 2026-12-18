@@ -17,7 +17,7 @@ function programmer() {
   b.set([1,2,3,4,5,6,7,8],0x61c); v.setUint32(b.length-4,0x0410061c,true); return b;
 }
 class Device {
-  events=[]; flash=[]; writes=[]; waiting=null; memory=0x12345678;
+  events=[]; flash=[]; writes=[]; waiting=null; memory=0x12345678; bootmode=0x0000a55a;
   async open({baudRate}) {
     const first=this.events.length===0;
     this.events.push(['open',baudRate]);
@@ -57,15 +57,55 @@ class Device {
         assert.equal(seq,0xa2); assert.deepEqual([...payload],[0,0,0]);
         this.waiting={kind,seq,len:this.codeLen,crc:this.codeCrc,bytes:[]}; break;
       case 0x55: assert.equal(payload.length,0); this.reply(0x50,0,[1,2,0,0x10,0,0]); break;
-      case 0x65: assert.equal(payload[0],0x14); this.reply(kind,seq,[0,1,0,1]); break;
-      case 0x61: this.total=word(payload,4); this.reply(kind,seq,[0]); break;
+      case 0x65:
+        switch(payload[0]) {
+          case 0x14: this.reply(kind,seq,[0,1,0,1]); break;
+          case 0x11: this.reply(kind,seq,[0,0x85,0x60,0x18]); break;
+          case 0x12: this.reply(kind,seq,[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]); break;
+          case 0x13: this.reply(kind,seq,[0,...le32(0x400000)]); break;
+          case 0x21:
+          case 0x31:
+          case 0x41:
+          case 0x43:
+          case 0x61:
+            this.events.push(['flash_cmd',payload[0],...payload.slice(1)]);
+            this.reply(kind,seq,[0]); break;
+          case 0x44:
+            this.events.push(['sec_read',word(payload,1),payload[5]]);
+            this.reply(kind,seq,[0,...Array.from({length:payload[5]},(_,i)=>0xa0+i)]); break;
+          default: throw new Error(`Unexpected flash cmd ${payload[0]}`);
+        }
+        break;
+      case 0x66:
+        assert.equal(payload.length,4);
+        this.reply(kind,seq,[0,...le32(word(payload)&0xfffff000),...le32(0x1000)]); break;
+      case 0x61:
+      case 0x67:
+        this.total=word(payload,4); this.reply(kind,seq,[0]); break;
       case 0x62:
+      case 0x68:
         assert.equal(payload.length,11);
         this.waiting={kind,seq,len:word(payload),crc:word(payload,4),index:payload[8]|payload[9]<<8,bytes:[]}; break;
       case 1: this.reply(kind,seq,[0,...le32(this.memory)]); break;
       case 2: this.memory=word(payload,4); this.reply(kind,seq,[0]); break;
-      case 0x84: assert.equal(payload[0],1); this.reply(kind,seq,[0,0x34,0x12]); break;
-      case 0: this.events.push(['sys',payload[0]]); this.reply(kind,seq,[0]); break;
+      case 3: {
+        const len=word(payload,4);
+        this.reply(kind,seq,[0]);
+        this.controller.enqueue(Uint8Array.from({length:len},(_,i)=>(i+1)&255));
+        break;
+      }
+      case 0x84:
+        if(payload[0]===1) this.reply(kind,seq,[0,0x34,0x12]);
+        else if(payload[0]===2) { this.events.push(['efuse_write',payload[1],payload[2]|(payload[3]<<8)]); this.reply(kind,seq,[0]); }
+        else throw new Error(`Unexpected efuse op ${payload[0]}`);
+        break;
+      case 0:
+        this.events.push(['sys',payload[0]]);
+        if(payload[0]===0xe3) { this.reply(kind,seq,[0,...le32(this.bootmode)]); }
+        else if(payload[0]===0xe1) { this.bootmode=(this.bootmode|word(payload,1))>>>0; this.reply(kind,seq,[0]); }
+        else if(payload[0]===0xe2) { this.bootmode=(this.bootmode&(~word(payload,1)))>>>0; this.reply(kind,seq,[0]); }
+        else { this.reply(kind,seq,[0]); }
+        break;
       default: throw new Error(`Unexpected type ${kind}`);
     }
   }
@@ -111,7 +151,57 @@ test('cancellation from the final progress event is not reported as success',asy
 test('progress exceptions and invalid configurations reject rather than disappearing',async()=>{
   const device=new Device();selectDevice(device);const tool=new DldTool();await tool.connect(921600);
   await assert.rejects(tool.flash_firmware(programmer(),[],{}),e=>String(e).includes('empty'));
+  await assert.rejects(tool.flash_firmware(programmer(),[{addr:0x10000000,data:new Uint8Array(4)}],{reboot:true,flash_boot:true}),e=>String(e).includes('invalid flash configuration'));
   assert.equal(device.writes.length,0);
   await assert.rejects(tool.flash_firmware(programmer(),[{addr:0x10000000,data:new Uint8Array(5)}],{},()=>{throw new Error('callback failure');}),e=>String(e).includes('callback'));
   assert.equal(device.events.at(-1)[0],'close'); await tool.close();tool.free();
+});
+
+test('browser API queries flash info, bulk/security reads, bootmode, and enforces confirmation & finalizers',async()=>{
+  const device=new Device();selectDevice(device);const tool=new DldTool();await tool.connect(921600);
+  await tool.sync();await tool.run_programmer(programmer());
+
+  const info=await tool.flash_info(undefined);
+  assert.equal(info.controllers.count,1);
+  assert.deepEqual(info.chips[0].jedec_id,[0x85,0x60,0x18]);
+  assert.equal(info.chips[0].size,0x400000);
+  assert.equal(info.chips[0].unique_id.length,16);
+  // Cached ID and size queries return without extra serial packets.
+  const writesBefore=device.writes.length;
+  assert.deepEqual([...await tool.flash_id(undefined)],[0x85,0x60,0x18]);
+  assert.equal(await tool.flash_size(undefined),0x400000);
+  assert.equal(device.writes.length,writesBefore);
+
+  const secInfo=await tool.sector_info(0x10040123);
+  assert.equal(secInfo.sector_addr,0x10040000);
+  assert.equal(secInfo.sector_len,0x1000);
+
+  const bulk=await tool.bulk_read(0x20000000,6);
+  assert.deepEqual([...bulk],[1,2,3,4,5,6]);
+
+  const secBytes=await tool.sec_reg_read(0x1000,4,undefined);
+  assert.deepEqual([...secBytes],[0xa0,0xa1,0xa2,0xa3]);
+
+  assert.equal(await tool.get_bootmode(),0x0000a55a);
+  await tool.set_bootmode(0x10000000);
+  assert.equal(await tool.get_bootmode(),0x1000a55a);
+  await tool.clear_bootmode(0x0000005a);
+  assert.equal(await tool.get_bootmode(),0x1000a500);
+
+  // Irreversible operations require explicit confirm=true and do not close the session on guard rejection.
+  await assert.rejects(tool.erase_chip(undefined,false),e=>String(e).includes('explicit confirmation'));
+  await assert.rejects(tool.efuse_write(3,0x1234,false),e=>String(e).includes('explicit confirmation'));
+  await assert.rejects(tool.sec_reg_lock(0x1000,256,false),e=>String(e).includes('explicit confirmation'));
+  await tool.erase_chip(undefined,true);
+  await tool.efuse_write(3,0x1234,true);
+  await tool.sec_reg_lock(0x1000,256,true);
+
+  // Finalizer flash_boot transitions programmer ready=false while leaving transport open until close().
+  await tool.flash_boot();
+  assert.ok(device.events.some(e=>e[0]==='sys'&&e[1]===0xf3));
+  await assert.rejects(tool.read32(0x20000000),e=>String(e).includes('programmer is not ready'));
+  assert.ok(!device.events.some(e=>e[0]==='close'));
+  await tool.close();
+  assert.equal(device.events.at(-1)[0],'close');
+  tool.free();
 });

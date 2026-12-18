@@ -172,6 +172,18 @@ pub enum DldCommand {
         chip: u8,
         mode: DualChipMode,
     },
+    /// Query current software bootmode flags (`SYS_CMD_GET_BOOTMODE`).
+    GetBootMode,
+    /// Set software bootmode flags (`SYS_CMD_SET_BOOTMODE`).
+    SetBootMode {
+        mode: u32,
+    },
+    /// Clear software bootmode flags (`SYS_CMD_CLR_BOOTMODE`).
+    ClearBootMode {
+        mode: u32,
+    },
+    /// Boot directly from flash after operations complete (`SYS_CMD_FLASH_BOOT`).
+    FlashBoot,
     /// Reboot the target chip after operations complete.
     Reboot,
     /// Shutdown the target chip after operations complete.

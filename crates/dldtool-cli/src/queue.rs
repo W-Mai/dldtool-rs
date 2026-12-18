@@ -384,6 +384,14 @@ pub fn operation_queue(
                 out.push(C::ConfigureDualChip { target, mode });
             }
             "--chip" => chip = Some(number(value()?)?.try_into()?),
+            "--get-bootmode" => out.push(C::GetBootMode),
+            "--set-bootmode" => out.push(C::SetBootMode {
+                mode: number(value()?)?,
+            }),
+            "--clr-bootmode" | "--clear-bootmode" => out.push(C::ClearBootMode {
+                mode: number(value()?)?,
+            }),
+            "--flash-boot" => out.push(C::FlashBoot),
             "--reboot" => out.push(C::Reboot),
             "--shutdown" => out.push(C::Shutdown),
             "--ramrun" => out.push(C::Ramrun),

@@ -408,6 +408,52 @@ async fn bulk_read_and_sec_reg_read_enforce_exact_wire_protocol_and_bounds() {
 }
 
 #[tokio::test]
+async fn bootmode_get_set_clear_and_flash_boot_finalizer_wire_semantics() {
+    let mut io = Script::default();
+    io.reply(0x00, 0, &[0, 0x78, 0x56, 0x34, 0x12]);
+    io.reply(0x00, 1, &[0]);
+    io.reply(0x00, 2, &[0]);
+    let mut ctx = DldContext::new(io);
+    assert_eq!(
+        ctx.dispatch(&DldCommand::GetBootMode).await.unwrap(),
+        CommandResult::BootMode { mode: 0x12345678 }
+    );
+    ctx.dispatch(&DldCommand::SetBootMode { mode: 0xABCDEF01 })
+        .await
+        .unwrap();
+    ctx.dispatch(&DldCommand::ClearBootMode { mode: 0x00000001 })
+        .await
+        .unwrap();
+    ctx.dispatch(&DldCommand::FlashBoot).await.unwrap();
+    assert!(ctx.do_flash_boot);
+    assert!(!ctx.do_reboot);
+    assert!(!ctx.skip_shutdown);
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[0], true)
+            .unwrap()
+            .payload,
+        [0xE3]
+    );
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[1], true)
+            .unwrap()
+            .payload,
+        [0xE1, 0x01, 0xEF, 0xCD, 0xAB]
+    );
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[2], true)
+            .unwrap()
+            .payload,
+        [0xE2, 0x01, 0x00, 0x00, 0x00]
+    );
+    // Short get-bootmode reply fails rather than fabricating zero.
+    let mut bad = Script::default();
+    bad.reply(0x00, 0, &[0, 1, 2]);
+    let mut ctx = DldContext::new(bad);
+    assert!(ctx.sys_cmd_get_bootmode().await.is_err());
+}
+
+#[tokio::test]
 async fn usb_window_waits_for_contiguous_completion_before_sliding() {
     let mut io = Script::default();
     io.reply(0x61, 0, &[0]);

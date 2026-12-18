@@ -35,12 +35,79 @@ impl<T: Transport> DldContext<T> {
         Ok(())
     }
     pub async fn sys_cmd_reboot(&mut self) -> Result<(), DldError> {
-        self.send_packet_and_ack(MsgType::Sys, &[SysCmd::Reboot as u8])
-            .await
+        let reply = self
+            .request(CommState::CmdSend, MsgType::Sys, &[SysCmd::Reboot as u8])
+            .await?;
+        if !reply.is_empty() {
+            return Err(DldError::Protocol(
+                "reboot ACK contains unexpected data".into(),
+            ));
+        }
+        Ok(())
     }
     pub async fn sys_cmd_shutdown(&mut self) -> Result<(), DldError> {
-        self.send_packet_and_ack(MsgType::Sys, &[SysCmd::Shutdown as u8])
-            .await
+        let reply = self
+            .request(CommState::CmdSend, MsgType::Sys, &[SysCmd::Shutdown as u8])
+            .await?;
+        if !reply.is_empty() {
+            return Err(DldError::Protocol(
+                "shutdown ACK contains unexpected data".into(),
+            ));
+        }
+        Ok(())
+    }
+    pub async fn sys_cmd_flash_boot(&mut self) -> Result<(), DldError> {
+        let reply = self
+            .request(CommState::CmdSend, MsgType::Sys, &[SysCmd::FlashBoot as u8])
+            .await?;
+        if !reply.is_empty() {
+            return Err(DldError::Protocol(
+                "flash-boot ACK contains unexpected data".into(),
+            ));
+        }
+        Ok(())
+    }
+    pub async fn sys_cmd_get_bootmode(&mut self) -> Result<u32, DldError> {
+        let reply = self
+            .request(
+                CommState::CmdSend,
+                MsgType::Sys,
+                &[SysCmd::GetBootMode as u8],
+            )
+            .await?;
+        Ok(u32::from_le_bytes(reply.try_into().map_err(|_| {
+            DldError::Protocol("get-bootmode reply requires four bytes".into())
+        })?))
+    }
+    pub async fn sys_cmd_set_bootmode(&mut self, mode: u32) -> Result<(), DldError> {
+        let reply = self
+            .request(
+                CommState::CmdSend,
+                MsgType::Sys,
+                &crate::sys_cmd_set_bootmode_payload(mode),
+            )
+            .await?;
+        if !reply.is_empty() {
+            return Err(DldError::Protocol(
+                "set-bootmode ACK contains unexpected data".into(),
+            ));
+        }
+        Ok(())
+    }
+    pub async fn sys_cmd_clr_bootmode(&mut self, mode: u32) -> Result<(), DldError> {
+        let reply = self
+            .request(
+                CommState::CmdSend,
+                MsgType::Sys,
+                &crate::sys_cmd_clr_bootmode_payload(mode),
+            )
+            .await?;
+        if !reply.is_empty() {
+            return Err(DldError::Protocol(
+                "clear-bootmode ACK contains unexpected data".into(),
+            ));
+        }
+        Ok(())
     }
     pub async fn set_dual_chip(&mut self, chip: u8, mode: DualChipMode) -> Result<(), DldError> {
         self.set_dual_chip_target(crate::ChipTarget::Index(chip), mode)
@@ -481,9 +548,26 @@ impl<T: Transport> DldContext<T> {
                     .await?;
             }
             DldCommand::SetDualChip { chip, mode } => self.set_dual_chip(*chip, *mode).await?,
-            DldCommand::Reboot => self.do_reboot = true,
+            DldCommand::GetBootMode => {
+                let mode = self.sys_cmd_get_bootmode().await?;
+                self.transition(CommState::CmdDone);
+                return Ok(CommandResult::BootMode { mode });
+            }
+            DldCommand::SetBootMode { mode } => self.sys_cmd_set_bootmode(*mode).await?,
+            DldCommand::ClearBootMode { mode } => self.sys_cmd_clr_bootmode(*mode).await?,
+            DldCommand::FlashBoot => {
+                self.do_flash_boot = true;
+                self.do_reboot = false;
+                self.skip_shutdown = false;
+            }
+            DldCommand::Reboot => {
+                self.do_reboot = true;
+                self.do_flash_boot = false;
+                self.skip_shutdown = false;
+            }
             DldCommand::Shutdown => {
                 self.do_reboot = false;
+                self.do_flash_boot = false;
                 self.skip_shutdown = false;
             }
             DldCommand::Ramrun => self.skip_shutdown = true,
@@ -529,7 +613,9 @@ impl<T: Transport> DldContext<T> {
         for command in &commands {
             results.push(self.dispatch(command).await?);
         }
-        if self.do_reboot {
+        if self.do_flash_boot {
+            self.sys_cmd_flash_boot().await?;
+        } else if self.do_reboot {
             self.sys_cmd_reboot().await?;
         } else if !self.skip_shutdown {
             self.sys_cmd_shutdown().await?;

@@ -15,6 +15,7 @@ pub struct FlashConfig {
     pub pgm_rate: u32,
     pub sector_size_kib: u32,
     pub reboot: bool,
+    pub flash_boot: bool,
     pub no_shutdown: bool,
     pub no_sync: bool,
     pub dual_chip: Option<DualChipConfig>,
@@ -25,6 +26,7 @@ impl Default for FlashConfig {
             pgm_rate: 921600,
             sector_size_kib: 4,
             reboot: false,
+            flash_boot: false,
             no_shutdown: false,
             no_sync: false,
             dual_chip: None,
@@ -42,6 +44,7 @@ impl FlashConfig {
         if self.pgm_rate == 0
             || !matches!(self.sector_size_kib, 4 | 16 | 32 | 64 | 128)
             || images.is_empty()
+            || (self.reboot && self.flash_boot)
         {
             return Err(DldError::Protocol(
                 "invalid flash configuration or empty image list".into(),
@@ -78,6 +81,69 @@ pub struct ImageInfo {
     pub code_address: u32,
     pub code_len: usize,
     pub crc32: u32,
+}
+#[derive(Serialize)]
+pub struct JsFlashControllers {
+    pub count: u8,
+    pub boot_index: u8,
+    pub valid_map: u8,
+}
+#[derive(Serialize)]
+pub struct JsFlashChipInfo {
+    pub index: Option<u8>,
+    pub address: Option<u32>,
+    pub jedec_id: Option<[u8; 3]>,
+    pub unique_id: Option<Vec<u8>>,
+    pub size: Option<u32>,
+}
+#[derive(Serialize)]
+pub struct JsFlashInfo {
+    pub controllers: JsFlashControllers,
+    pub chips: Vec<JsFlashChipInfo>,
+}
+#[derive(Serialize)]
+pub struct JsSectorInfo {
+    pub requested_addr: u32,
+    pub sector_addr: u32,
+    pub sector_len: u32,
+}
+impl From<dldtool_core::FlashInfo> for JsFlashInfo {
+    fn from(info: dldtool_core::FlashInfo) -> Self {
+        Self {
+            controllers: JsFlashControllers {
+                count: info.controllers.count,
+                boot_index: info.controllers.boot_index,
+                valid_map: info.controllers.valid_map,
+            },
+            chips: info
+                .chips
+                .into_iter()
+                .map(|c| {
+                    let (index, address) = match c.target {
+                        dldtool_core::ChipTarget::Index(idx) => (Some(idx), None),
+                        dldtool_core::ChipTarget::Address(addr) => (None, Some(addr)),
+                        _ => (None, None),
+                    };
+                    JsFlashChipInfo {
+                        index,
+                        address,
+                        jedec_id: c.jedec_id,
+                        unique_id: c.unique_id.map(|u| u.to_vec()),
+                        size: c.size,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+impl From<dldtool_core::SectorInfo> for JsSectorInfo {
+    fn from(info: dldtool_core::SectorInfo) -> Self {
+        Self {
+            requested_addr: info.requested_addr,
+            sector_addr: info.sector_addr,
+            sector_len: info.sector_len,
+        }
+    }
 }
 pub fn inspect_programmer(data: &[u8]) -> Result<ImageInfo, DldError> {
     let image = dldtool_core::ProgrammerBin::parse(data)?;

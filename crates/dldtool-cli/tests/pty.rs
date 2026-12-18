@@ -1,13 +1,51 @@
 #![cfg(unix)]
 use dldtool_core::{Packet, ProgrammerBin};
 use std::{
+    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     process::Stdio,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_serial::{SerialPort, SerialStream};
+static NEXT_FIXTURE_ID: AtomicUsize = AtomicUsize::new(0);
+static PTY_ALLOC_LOCK: Mutex<()> = Mutex::new(());
+
+fn allocate_pty() -> (SerialStream, std::fs::File, String) {
+    let _guard = PTY_ALLOC_LOCK.lock().unwrap();
+    let (device, mut held_slave) = SerialStream::pair().unwrap();
+    held_slave.set_exclusive(false).unwrap();
+    let port = held_slave.name().unwrap();
+    // Keep the PTY alive with O_CLOEXEC so concurrent child processes do not inherit the slave fd.
+    let slave_lifetime = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOCTTY)
+        .open(&port)
+        .unwrap();
+    drop(held_slave);
+    (device, slave_lifetime, port)
+}
 struct Fixture(PathBuf);
+impl Fixture {
+    fn new(prefix: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}-{}",
+            std::process::id(),
+            NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+}
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -53,13 +91,17 @@ async fn legacy_mode_six_explicit_finalizers_override_initial_ramrun() {
     let cases: &[(&[&str], u8)] = &[
         (&["--u4", "0x20000000", "--shutdown"], 0xF2),
         (&["--u4", "0x20000000", "--reboot"], 0xF1),
+        (&["--u4", "0x20000000", "--flash-boot"], 0xF3),
         (&["--u4", "0x20000000", "--reboot", "--shutdown"], 0xF2),
         (&["--u4", "0x20000000", "--shutdown", "--reboot"], 0xF1),
+        (&["--u4", "0x20000000", "--reboot", "--flash-boot"], 0xF3),
+        (&["--u4", "0x20000000", "--flash-boot", "--shutdown"], 0xF2),
     ];
     for (operations, finalizer) in cases {
         assert_ramrun_session(&["legacy", "6"], operations, true, Some(*finalizer)).await;
     }
     assert_ramrun_session(&["--reboot", "legacy", "6"], &[], false, Some(0xF1)).await;
+    assert_ramrun_session(&["--flash-boot", "legacy", "6"], &[], false, Some(0xF3)).await;
     assert_ramrun_session(
         &["--reboot", "legacy", "6"],
         &["--shutdown"],
@@ -75,32 +117,14 @@ async fn assert_ramrun_session(
     read_memory: bool,
     finalizer: Option<u8>,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "dldtool-cli-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&root).unwrap();
-    let fixture = Fixture(root);
+    let fixture = Fixture::new("dldtool-cli");
     let path = fixture.0.join("programmer.bin");
     std::fs::write(
         &path,
         ProgrammerBin::build_synthetic(0x0410061c, &[1, 2, 3, 4], ""),
     )
     .unwrap();
-    let (mut device, mut held_slave) = SerialStream::pair().unwrap();
-    held_slave.set_exclusive(false).unwrap();
-    let port = held_slave.name().unwrap();
-    // Keep the PTY alive without retaining the serialport advisory lock.
-    let _slave_lifetime = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&port)
-        .unwrap();
-    drop(held_slave);
+    let (mut device, _slave_lifetime, port) = allocate_pty();
     let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_bes-dldtool"))
         .arg("--no-sync")
         .args(mode)
@@ -162,31 +186,14 @@ async fn assert_ramrun_session(
 
 #[tokio::test]
 async fn executable_queries_flash_and_sector_info_through_a_real_pty() {
-    let root = std::env::temp_dir().join(format!(
-        "dldtool-cli-info-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&root).unwrap();
-    let fixture = Fixture(root);
+    let fixture = Fixture::new("dldtool-cli-info");
     let path = fixture.0.join("programmer.bin");
     std::fs::write(
         &path,
         ProgrammerBin::build_synthetic(0x0410061c, &[1, 2, 3, 4], ""),
     )
     .unwrap();
-    let (mut device, mut held_slave) = SerialStream::pair().unwrap();
-    held_slave.set_exclusive(false).unwrap();
-    let port = held_slave.name().unwrap();
-    let _slave_lifetime = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&port)
-        .unwrap();
-    drop(held_slave);
+    let (mut device, _slave_lifetime, port) = allocate_pty();
     let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_bes-dldtool"))
         .args([
             "--no-sync",
@@ -201,6 +208,12 @@ async fn executable_queries_flash_and_sector_info_through_a_real_pty() {
             "0x20000000/6",
             "--sec-read",
             "0x00001000/4",
+            "--set-bootmode",
+            "0x10000000",
+            "--clr-bootmode",
+            "0x00000001",
+            "--get-bootmode",
+            "--flash-boot",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -261,6 +274,18 @@ async fn executable_queries_flash_and_sector_info_through_a_real_pty() {
             &[0, 0xCA, 0xFE, 0xBA, 0xBE],
         )
         .await;
+        let set_bm = receive(&mut device, 0x00).await;
+        assert_eq!(set_bm.payload, [0xE1, 0, 0, 0, 0x10]);
+        reply(&mut device, 0x00, set_bm.seq, &[0]).await;
+        let clr_bm = receive(&mut device, 0x00).await;
+        assert_eq!(clr_bm.payload, [0xE2, 1, 0, 0, 0]);
+        reply(&mut device, 0x00, clr_bm.seq, &[0]).await;
+        let get_bm = receive(&mut device, 0x00).await;
+        assert_eq!(get_bm.payload, [0xE3]);
+        reply(&mut device, 0x00, get_bm.seq, &[0, 0xFE, 0xCA, 0x00, 0x10]).await;
+        let fboot = receive(&mut device, 0x00).await;
+        assert_eq!(fboot.payload, [0xF3]);
+        reply(&mut device, 0x00, fboot.seq, &[0]).await;
     };
     let process = async {
         let output = child.wait_with_output().await.unwrap();
@@ -299,4 +324,5 @@ async fn executable_queries_flash_and_sector_info_through_a_real_pty() {
         stdout.contains("[SEC_READ] ADDR=0x00001000 LEN=4 DATA=CAFEBABE"),
         "{stdout}"
     );
+    assert!(stdout.contains("[BOOTMODE] VAL=0x1000CAFE"), "{stdout}");
 }

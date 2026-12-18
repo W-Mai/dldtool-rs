@@ -72,6 +72,7 @@ async fn main() -> Result<()> {
     let mut ctx = DldContext::new(TokioSerialTransport::new());
     ctx.skip_sync = job.options.no_sync;
     ctx.do_reboot = job.options.reboot;
+    ctx.do_flash_boot = job.options.flash_boot;
     ctx.skip_shutdown = job.options.no_shutdown;
     ctx.sync_retries = if job.options.no_retry {
         0
@@ -165,6 +166,9 @@ async fn main() -> Result<()> {
                     data.len(),
                     format_hex(&data)
                 );
+            }
+            CommandResult::BootMode { mode } => {
+                println!("[BOOTMODE] VAL=0x{mode:08X}");
             }
             CommandResult::Done => {}
         }

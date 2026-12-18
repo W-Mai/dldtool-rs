@@ -246,4 +246,69 @@ ops = [
     assert!(parse(&["--sec-read", "0x1000/0"]).is_err());
     assert!(parse(&["--sec-read", "0x1000/17"]).is_err());
     assert!(parse(&["--bulk-read", "0x30000000/0"]).is_err());
+
+    let job = Cli::try_parse_from([
+        "bes-dldtool",
+        "bootmode",
+        "unused",
+        "pgm.bin",
+        "--set",
+        "0x10",
+        "--clear",
+        "0x02",
+        "--get",
+    ])
+    .unwrap()
+    .compile()
+    .unwrap();
+    assert_eq!(
+        job.commands,
+        [
+            C::SetBootMode { mode: 0x10 },
+            C::ClearBootMode { mode: 0x02 },
+            C::GetBootMode
+        ]
+    );
+
+    let job = Cli::try_parse_from(["bes-dldtool", "flash-boot", "unused", "pgm.bin"])
+        .unwrap()
+        .compile()
+        .unwrap();
+    assert_eq!(job.commands, [C::FlashBoot]);
+
+    assert!(
+        Cli::try_parse_from([
+            "bes-dldtool",
+            "--reboot",
+            "--flash-boot",
+            "flash-boot",
+            "unused",
+            "pgm.bin"
+        ])
+        .is_err()
+    );
+
+    let toml = r#"
+[device]
+programmer = "pgm.bin"
+[[task]]
+name = "boot"
+ops = [
+  { kind = "set-bootmode", mode = "0x12345678" },
+  { kind = "clr-bootmode", mode = 1 },
+  { kind = "get-bootmode" },
+  { kind = "flash-boot" },
+]
+"#;
+    let (_, commands, _) =
+        dldtool_cli::task::parse(toml, "boot", std::path::Path::new(".")).unwrap();
+    assert_eq!(
+        commands,
+        [
+            C::SetBootMode { mode: 0x12345678 },
+            C::ClearBootMode { mode: 1 },
+            C::GetBootMode,
+            C::FlashBoot,
+        ]
+    );
 }

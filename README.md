@@ -16,7 +16,7 @@ cargo run -p dldtool-cli -- --dry-run legacy 1 /dev/ttyUSB0 programmer.bin \
   --addr 0x10040000 firmware.bin
 ```
 
-The declarative commands are `burn`, `erase-sector`, `erase-chip`, `sec-burn`, `sec-erase`, `ramrun`, `efuse-read`, and `efuse-write`. `run` preserves mixed operation order; `task` loads named TOML operations; `legacy` provides a conservative migration syntax. All compile to `Vec<DldCommand>`.
+The declarative commands are `burn`, `erase-sector`, `erase-chip`, `flash-info`, `sector-info`, `sec-burn`, `sec-erase`, `sec-read`, `bulk-read`, `bootmode`, `flash-boot`, `ramrun`, `efuse-read`, and `efuse-write`. `run` preserves mixed operation order; `task` loads named TOML operations; `legacy` provides a conservative migration syntax. All compile to `Vec<DldCommand>`.
 
 - Numbers accept decimal or `0x` hexadecimal. Invalid, negative and overflowing values fail.
 - Image syntax is `ADDR:FILE[,chip=N][,magic=N][,remap=N][,remap-both]`.
@@ -25,7 +25,7 @@ The declarative commands are `burn`, `erase-sector`, `erase-chip`, `sec-burn`, `
 - Whole-chip erase, eFuse writes and permanent security-register locks require `--yes`.
 - `--retry` bounds ROM synchronization retries only. Writes are never replayed automatically after uncertain completion.
 - `--no-sync` skips only the initial ROM handshake, not programmer download.
-- `--reboot` finalizes with reboot; otherwise shutdown is the default. `--no-shutdown` or `ramrun` leaves the programmer running.
+- `--flash-boot` finalizes with direct Flash boot (`0xF3`), `--reboot` finalizes with reboot (`0xF1`); otherwise shutdown (`0xF2`) is the default. `--no-shutdown` or `ramrun` leaves the programmer running. Finalizer options later in a queue override earlier ones.
 - Legacy uses the new `legacy MODE PORT PROGRAMMER [OPERATIONS]` interface, not the vendor tool's positional interface. In the vendor example `dldtool.exe 6 programmer.bin ...`, `6` is the COM port number, **not** a mode. The explicit mode in this Rust interface is separate; mode 6 keeps RAM-run as its initial policy.
 
 ### Legacy serial image options
@@ -53,8 +53,11 @@ Modern `burn --image ADDR:FILE` and `run --burn ADDR:FILE` remain raw, explicitl
 | `--set-dual-chip MODE` | Boot controller; mode is `0`, `1` or `2`. |
 | `--set-dual-chip-index INDEX/MODE` | Explicit index or `-1` for boot; all is not a dual-chip target. |
 | `--set-dual-chip-addr ADDRESS/MODE` | Device-side address selection and dual-chip mode. |
+| `--flash-info`, `--flash-info-index INDEX`, `--flash-info-addr ADDRESS` | Query controller capabilities plus JEDEC ID, unique ID, and capacity (when programmer `>= 0x0103`), sharing cached controller results across the session. |
+| `--flash-id*`, `--flash-size*`, `--flash-unique-id*` | Query individual Flash properties by boot/index/address (`>= 0x0101` for ID/size/unique-id, `>= 0x0103` for multi-controller index, `>= 0x0105` for address). |
+| `--sector-info ADDRESS` | Query enclosing Flash sector base and byte length (`TYPE_GET_SECTOR_INFO` `0x66`). |
 
-Controller information is negotiated as count, boot index and an eight-bit valid map. Indices above 1 are supported when advertised; holes and out-of-range indices are rejected. Older programmers through `0x0103` use the vendor single-controller fallback. Indexed erase uses the extended payload from `0x0103`; address erase and both dual-chip forms require `0x0105`. Targets and version requirements for the complete queue are checked after negotiation, before destructive operations. Erase waits use queried Flash size and the vendor five-minutes-per-4-MiB timeout; writes are still never replayed automatically. All erase forms require `--yes`.
+Controller information is negotiated as count, boot index and an eight-bit valid map. Indices above 1 are supported when advertised; holes and out-of-range indices are rejected. Older programmers through `0x0103` use the vendor single-controller fallback. Indexed queries/erase use the extended payload from `0x0103`; address forms and both dual-chip forms require `0x0105`. Targets and version requirements for the complete queue are checked after negotiation, before destructive operations. Erase waits use queried Flash size (reusing cached capacity when available) and the vendor five-minutes-per-4-MiB timeout; writes are still never replayed automatically. All erase forms require `--yes`.
 
 ### Basic serial options and explicit limitations
 
@@ -69,6 +72,9 @@ Controller information is negotiated as count, boot index and an eight-bit valid
 | `-v`, `--verbose`, `--usb-verbose` | Enable actual debug diagnostics. The USB spelling is a functional alias here, although the inspected vendor setter was empty. |
 | `--w4 ADDRESS/VALUE` | Queue a four-byte memory write. |
 | `--u4 ADDRESS/VALUE/MASK` | Queue a masked memory update. `--u4 ADDRESS` remains a Rust compatibility extension for reading, not the vendor syntax. |
+| `--bulk-read ADDRESS/LEN` | Queue a `TYPE_BULK_READ` (`0x03`) stream read and print the hex bytes. Verified against vendor `bulk_read_cmd` and `flash_programmer.o`: after a 1-byte `ERR_NONE` ACK, the programmer streams raw bytes without a trailing CRC. |
+| `--sec-read ADDRESS/LEN` | Queue a `FLASH_CMD_SEC_REG_READ` (`0x44`) read for `1..=16` bytes and print the hex bytes. |
+| `--get-bootmode`, `--set-bootmode MASK`, `--clr-bootmode MASK`, `--flash-boot` | Query, set, or clear software bootmode flags (`0xE3`/`0xE1`/`0xE2`), or finalize with direct Flash boot (`0xF3`). |
 | `--waddr` | Explicitly rejected before I/O: the inspected ELF sets and stores this flag but has no consuming write path. No write semantics are invented. Use an explicit image address when the entire file must be preserved. |
 
 Forced USB is a scheduling choice over the same serial framing, **not** a `TYPE_CONN`, Bluetooth or native USB download implementation. UART uses stricter stop-and-wait pacing rather than reproducing every vendor timing heuristic. Both modes retain the same data frames and CRC validation. This tool keeps explicit queue ordering and the existing mode-6 RAM-run policy; it does not pretend to be the vendor's positional parser. The default sector size remains 4 KiB; choose `--sector-size-kib 32` to request the inspected vendor default. Unsupported/unknown flags fail clearly. No physical-device timing or USB driver behavior has been validated.
@@ -103,7 +109,7 @@ try {
 }
 ```
 
-Staged operations are `sync()`, `run_programmer(bytes)`, `burn_file(addr, bytes, callback)`, `read32(addr)`, `write32(addr, value)`, `efuse_read(page)`, and `reboot()`. Helpers include `programmer_info(bytes)`, `get_version()`, and `is_web_serial_supported()`.
+Staged operations are `sync()`, `run_programmer(bytes)`, `burn_file(addr, bytes, callback)`, `erase_sector(addr, len, chip?)`, `erase_chip(chip?, confirm)`, `flash_info(chip?)`, `flash_id(chip?)`, `flash_size(chip?)`, `flash_unique_id(chip?)`, `sector_info(addr)`, `read32(addr)`, `write32(addr, value)`, `update32(addr, value, mask)`, `bulk_read(addr, len)`, `sec_reg_read(addr, len, chip?)`, `sec_reg_erase(addr, len, chip?)`, `sec_reg_burn(addr, bytes, chip?)`, `sec_reg_lock(addr, len, confirm)`, `efuse_read(page)`, `efuse_write(page, value, confirm)`, `get_bootmode()`, `set_bootmode(mode)`, `clear_bootmode(mode)`, `reboot()`, `shutdown()`, and `flash_boot()`. Irreversible browser operations (`erase_chip`, `efuse_write`, `sec_reg_lock`) require `confirm = true`. Session exit commands (`reboot`, `shutdown`, `flash_boot`) mark the programmer session non-ready while leaving the serial port open until `close()`. Helpers include `programmer_info(bytes)`, `get_version()`, and `is_web_serial_supported()`.
 
 `cancel()` remains callable during an asynchronous operation; cancellation is observed at I/O boundaries and stops subsequent writes. It cannot undo a completed flash write. Concurrent operations are rejected. Protocol errors close the port; reconnect to begin a fresh session. `last_error()` preserves the failure reason. Always `await close()` before freeing the tool. Browser baud changes release stream locks, close/reopen the same authorized port and restore RTS/DTR settings.
 

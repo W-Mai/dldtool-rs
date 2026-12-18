@@ -135,6 +135,17 @@ enum Operation {
     SectorInfo {
         addr: Word,
     },
+    #[serde(alias = "get-bootmode")]
+    GetBootMode,
+    #[serde(alias = "set-bootmode")]
+    SetBootMode {
+        mode: Word,
+    },
+    #[serde(alias = "clr-bootmode", alias = "clear-bootmode")]
+    ClearBootMode {
+        mode: Word,
+    },
+    FlashBoot,
     Ramrun,
     Reboot,
     Shutdown,
@@ -228,6 +239,10 @@ impl Operation {
                 target: parse_chip_target(chip, addr.map(|w| w.0), false, ChipTarget::Boot, false)?,
             },
             Self::SectorInfo { addr } => C::SectorInfo { addr: addr.0 },
+            Self::GetBootMode => C::GetBootMode,
+            Self::SetBootMode { mode } => C::SetBootMode { mode: mode.0 },
+            Self::ClearBootMode { mode } => C::ClearBootMode { mode: mode.0 },
+            Self::FlashBoot => C::FlashBoot,
             Self::Ramrun => C::Ramrun,
             Self::Reboot => C::Reboot,
             Self::Shutdown => C::Shutdown,

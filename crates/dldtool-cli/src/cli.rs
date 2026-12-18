@@ -37,6 +37,8 @@ pub struct Options {
     pub waddr: bool,
     #[arg(long, global = true)]
     pub reboot: bool,
+    #[arg(long, global = true, conflicts_with = "reboot")]
+    pub flash_boot: bool,
     #[arg(long, global = true)]
     pub no_shutdown: bool,
     #[arg(short = 'v', long, visible_alias = "usb-verbose", global = true)]
@@ -61,6 +63,10 @@ impl Options {
         }
     }
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !(self.reboot && self.flash_boot),
+            "--reboot conflicts with --flash-boot"
+        );
         ensure!(
             !(self.force_uart && self.force_usb),
             "--force-uart conflicts with --force-usb"
@@ -160,6 +166,20 @@ pub enum Command {
         endpoint: Endpoint,
         #[arg(long = "write", required = true)]
         writes: Vec<String>,
+    },
+    Bootmode {
+        #[command(flatten)]
+        endpoint: Endpoint,
+        #[arg(long)]
+        get: bool,
+        #[arg(long = "set", value_parser = number)]
+        sets: Vec<u32>,
+        #[arg(long = "clear", visible_alias = "clr", value_parser = number)]
+        clears: Vec<u32>,
+    },
+    FlashBoot {
+        #[command(flatten)]
+        endpoint: Endpoint,
     },
     Ramrun {
         #[command(flatten)]
@@ -311,6 +331,25 @@ impl Cli {
                     })
                     .collect::<Result<_>>()?,
             ),
+            Command::Bootmode {
+                endpoint,
+                get,
+                sets,
+                clears,
+            } => {
+                let mut commands = Vec::new();
+                for mode in sets {
+                    commands.push(DldCommand::SetBootMode { mode });
+                }
+                for mode in clears {
+                    commands.push(DldCommand::ClearBootMode { mode });
+                }
+                if get || commands.is_empty() {
+                    commands.push(DldCommand::GetBootMode);
+                }
+                (endpoint, commands)
+            }
+            Command::FlashBoot { endpoint } => (endpoint, vec![DldCommand::FlashBoot]),
             Command::Ramrun {
                 endpoint,
                 reads,

@@ -1,10 +1,27 @@
-use crate::{FlashConfig, FlashImage};
-use dldtool_core::{CancellationToken, DldContext, DldError, DualChipMode, ProgrammerBin};
+use crate::{FlashConfig, FlashImage, JsFlashInfo, JsSectorInfo};
+use dldtool_core::{
+    CancellationToken, ChipTarget, DldContext, DldError, DualChipMode, ProgrammerBin,
+};
 use dldtool_transport::WebSerialTransport;
 use js_sys::Function;
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 type Context = DldContext<WebSerialTransport>;
+
+fn resolve_chip_target(chip: Option<u8>, default: ChipTarget) -> Result<ChipTarget, DldError> {
+    let target = chip.map(ChipTarget::Index).unwrap_or(default);
+    target.validate(default == ChipTarget::All)?;
+    Ok(target)
+}
+fn require_confirmation(confirm: bool, action: &str) -> Result<(), DldError> {
+    if confirm {
+        Ok(())
+    } else {
+        Err(DldError::Protocol(format!(
+            "{action} requires explicit confirmation (pass confirm = true)"
+        )))
+    }
+}
 
 #[wasm_bindgen]
 pub struct DldTool {
@@ -161,10 +178,181 @@ impl DldTool {
         let result = lease.ctx().write_mem32(addr, value).await;
         self.finish(lease, result).await
     }
+    pub async fn update32(&self, addr: u32, value: u32, mask: u32) -> Result<u32, JsValue> {
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = async {
+            let old = lease.ctx().read_mem32(addr).await?;
+            let updated = dldtool_core::MemOper::apply_mask(old, value, mask);
+            lease.ctx().write_mem32(addr, updated).await?;
+            Ok(updated)
+        }
+        .await;
+        self.finish(lease, result).await
+    }
+    pub async fn bulk_read(&self, addr: u32, len: u32) -> Result<Vec<u8>, JsValue> {
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().bulk_read(addr, len).await;
+        self.finish(lease, result).await
+    }
+    pub async fn sec_reg_read(
+        &self,
+        addr: u32,
+        len: u8,
+        chip: Option<u8>,
+    ) -> Result<Vec<u8>, JsValue> {
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = async {
+            if let Some(chip) = chip {
+                lease
+                    .ctx()
+                    .set_dual_chip(chip, DualChipMode::FlashAndSecReg)
+                    .await?;
+            }
+            lease.ctx().sec_reg_read(addr, len).await
+        }
+        .await;
+        self.finish(lease, result).await
+    }
+    pub async fn sec_reg_erase(
+        &self,
+        addr: u32,
+        len: u32,
+        chip: Option<u8>,
+    ) -> Result<(), JsValue> {
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = async {
+            if let Some(chip) = chip {
+                lease
+                    .ctx()
+                    .set_dual_chip(chip, DualChipMode::FlashAndSecReg)
+                    .await?;
+            }
+            lease.ctx().sec_reg_erase(addr, len).await
+        }
+        .await;
+        self.finish(lease, result).await
+    }
+    pub async fn sec_reg_burn(
+        &self,
+        addr: u32,
+        data: Vec<u8>,
+        chip: Option<u8>,
+    ) -> Result<(), JsValue> {
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = async {
+            if let Some(chip) = chip {
+                lease
+                    .ctx()
+                    .set_dual_chip(chip, DualChipMode::FlashAndSecReg)
+                    .await?;
+            }
+            lease.ctx().sec_reg_burn(addr, &data).await
+        }
+        .await;
+        self.finish(lease, result).await
+    }
+    pub async fn sec_reg_lock(&self, addr: u32, len: u32, confirm: bool) -> Result<(), JsValue> {
+        require_confirmation(confirm, "sec_reg_lock").map_err(|e| self.fail(e))?;
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().sec_reg_lock(addr, len).await;
+        self.finish(lease, result).await
+    }
+    pub async fn erase_sector(&self, addr: u32, len: u32, chip: Option<u8>) -> Result<(), JsValue> {
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = async {
+            if let Some(chip) = chip {
+                let mode = lease.ctx().current_dual_mode.unwrap_or(DualChipMode::Flash);
+                lease.ctx().set_dual_chip(chip, mode).await?;
+            }
+            lease.ctx().erase_sector(addr, len).await
+        }
+        .await;
+        self.finish(lease, result).await
+    }
+    pub async fn erase_chip(&self, chip: Option<u8>, confirm: bool) -> Result<(), JsValue> {
+        require_confirmation(confirm, "erase_chip").map_err(|e| self.fail(e))?;
+        self.require_ready()?;
+        let target = resolve_chip_target(chip, ChipTarget::Boot).map_err(|e| self.fail(e))?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().erase_target(target).await;
+        self.finish(lease, result).await
+    }
+    pub async fn flash_id(&self, chip: Option<u8>) -> Result<Vec<u8>, JsValue> {
+        self.require_ready()?;
+        let target = resolve_chip_target(chip, ChipTarget::Boot).map_err(|e| self.fail(e))?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().get_flash_id(target).await.map(|id| id.to_vec());
+        self.finish(lease, result).await
+    }
+    pub async fn flash_size(&self, chip: Option<u8>) -> Result<u32, JsValue> {
+        self.require_ready()?;
+        let target = resolve_chip_target(chip, ChipTarget::Boot).map_err(|e| self.fail(e))?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().get_flash_size(target).await;
+        self.finish(lease, result).await
+    }
+    pub async fn flash_unique_id(&self, chip: Option<u8>) -> Result<Vec<u8>, JsValue> {
+        self.require_ready()?;
+        let target = resolve_chip_target(chip, ChipTarget::Boot).map_err(|e| self.fail(e))?;
+        let mut lease = self.lease(true)?;
+        let result = lease
+            .ctx()
+            .get_flash_unique_id(target)
+            .await
+            .map(|uid| uid.to_vec());
+        self.finish(lease, result).await
+    }
+    pub async fn flash_info(&self, chip: Option<u8>) -> Result<JsValue, JsValue> {
+        self.require_ready()?;
+        let target = resolve_chip_target(chip, ChipTarget::All).map_err(|e| self.fail(e))?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().get_flash_info(target).await;
+        let info = self.finish(lease, result).await?;
+        serde_wasm_bindgen::to_value(&JsFlashInfo::from(info)).map_err(|e| self.fail(e))
+    }
+    pub async fn sector_info(&self, addr: u32) -> Result<JsValue, JsValue> {
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().get_sector_info(addr).await;
+        let info = self.finish(lease, result).await?;
+        serde_wasm_bindgen::to_value(&JsSectorInfo::from(info)).map_err(|e| self.fail(e))
+    }
     pub async fn efuse_read(&self, page: u8) -> Result<u16, JsValue> {
         self.require_ready()?;
         let mut lease = self.lease(true)?;
         let result = lease.ctx().efuse_read(page).await;
+        self.finish(lease, result).await
+    }
+    pub async fn efuse_write(&self, page: u8, value: u16, confirm: bool) -> Result<(), JsValue> {
+        require_confirmation(confirm, "efuse_write").map_err(|e| self.fail(e))?;
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().efuse_write(page, value).await;
+        self.finish(lease, result).await
+    }
+    pub async fn get_bootmode(&self) -> Result<u32, JsValue> {
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().sys_cmd_get_bootmode().await;
+        self.finish(lease, result).await
+    }
+    pub async fn set_bootmode(&self, mode: u32) -> Result<(), JsValue> {
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().sys_cmd_set_bootmode(mode).await;
+        self.finish(lease, result).await
+    }
+    pub async fn clear_bootmode(&self, mode: u32) -> Result<(), JsValue> {
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().sys_cmd_clr_bootmode(mode).await;
         self.finish(lease, result).await
     }
     /// Images are [{addr, data: Uint8Array}]; progress(done, total, imageIndex).
@@ -204,7 +392,9 @@ impl DldTool {
             for (index, image) in images.iter().enumerate() {
                 burn_progress(ctx, image.addr, &image.data, progress.as_ref(), index).await?;
             }
-            if config.reboot {
+            if config.flash_boot {
+                ctx.sys_cmd_flash_boot().await?;
+            } else if config.reboot {
                 ctx.sys_cmd_reboot().await?;
             } else if !config.no_shutdown {
                 ctx.sys_cmd_shutdown().await?;
@@ -213,12 +403,27 @@ impl DldTool {
         }
         .await;
         self.ready
-            .set(result.is_ok() && config.no_shutdown && !config.reboot);
+            .set(result.is_ok() && config.no_shutdown && !config.reboot && !config.flash_boot);
         self.finish(lease, result).await
     }
     pub async fn reboot(&self) -> Result<(), JsValue> {
+        self.require_ready()?;
         let mut lease = self.lease(true)?;
         let result = lease.ctx().sys_cmd_reboot().await;
+        self.ready.set(false);
+        self.finish(lease, result).await
+    }
+    pub async fn shutdown(&self) -> Result<(), JsValue> {
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().sys_cmd_shutdown().await;
+        self.ready.set(false);
+        self.finish(lease, result).await
+    }
+    pub async fn flash_boot(&self) -> Result<(), JsValue> {
+        self.require_ready()?;
+        let mut lease = self.lease(true)?;
+        let result = lease.ctx().sys_cmd_flash_boot().await;
         self.ready.set(false);
         self.finish(lease, result).await
     }

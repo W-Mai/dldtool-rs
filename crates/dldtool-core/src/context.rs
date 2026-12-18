@@ -55,6 +55,9 @@ pub enum CommandResult {
         addr: u32,
         data: Vec<u8>,
     },
+    BootMode {
+        mode: u32,
+    },
 }
 
 pub struct DldContext<T: Transport> {
@@ -67,6 +70,7 @@ pub struct DldContext<T: Transport> {
     pub current_chip: Option<u8>,
     pub current_dual_mode: Option<crate::DualChipMode>,
     pub do_reboot: bool,
+    pub do_flash_boot: bool,
     pub skip_shutdown: bool,
     pub skip_sync: bool,
     pub pgm_rate: u32,
@@ -91,6 +95,7 @@ impl<T: Transport> DldContext<T> {
             current_chip: None,
             current_dual_mode: None,
             do_reboot: false,
+            do_flash_boot: false,
             skip_shutdown: false,
             skip_sync: false,
             pgm_rate: 921600,
