@@ -115,6 +115,7 @@ pub fn check_msg_hdr(state: CommState, msg_type: u8, msg_len: u8) -> Result<(), 
             CommState::PgmSyncStart | CommState::SyncInit | CommState::SyncConfirmed,
             MsgType::Sync,
         ) => msg_len <= 0x15,
+        (CommState::PgmSyncStart, MsgType::SectorSize) => msg_len == 6,
         (CommState::CodeInfo | CommState::CodePrepare, MsgType::CodeInfo) => true,
         (CommState::CodeSend | CommState::CodeSending, MsgType::Code) => msg_len <= 0x11,
         (CommState::CodeRun, MsgType::Run) => msg_len <= 0x04,
@@ -180,6 +181,8 @@ mod tests {
     fn test_check_msg_hdr_validation() {
         assert!(check_msg_hdr(CommState::PgmSyncStart, MsgType::Sync as u8, 1).is_ok());
         assert!(check_msg_hdr(CommState::PgmSyncStart, MsgType::Sync as u8, 0x16).is_err());
+        assert!(check_msg_hdr(CommState::PgmSyncStart, MsgType::SectorSize as u8, 6).is_ok());
+        assert!(check_msg_hdr(CommState::PgmSyncStart, MsgType::SectorSize as u8, 5).is_err());
         assert!(check_msg_hdr(CommState::BurnData, MsgType::EraseBurnData as u8, 1).is_ok());
         assert!(check_msg_hdr(CommState::BurnData, MsgType::Run as u8, 1).is_err());
     }

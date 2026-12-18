@@ -314,7 +314,9 @@ impl<T: Transport> DldContext<T> {
         self.programmer_version = 0;
         self.transition(CommState::PgmSyncStart);
         let sync = self.recv_reply(self.timeout_ms).await?;
-        if sync.msg_type != MsgType::Sync as u8 || sync.payload.len() != 6 {
+        if !matches!(sync.msg_type, x if x == MsgType::SectorSize as u8 || x == MsgType::Sync as u8)
+            || sync.payload.len() != 6
+        {
             return Err(DldError::SyncError(
                 "programmer SYNC requires version and sector mask".into(),
             ));

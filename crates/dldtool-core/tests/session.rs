@@ -656,11 +656,16 @@ async fn handshake_and_bounded_retries() {
     let mut io = Script::default();
     io.input.extend(b"boot log\n");
     io.reply(0x50, 7, &[0, 5, 0]);
-    io.reply(0x50, 7, &[2]);
+    io.reply(0x50, 7, &[2, 5, 0]);
+    io.reply(0x60, 0, &[5, 1, 0, 0x10, 0, 0]);
     io.reply(0x50, 0, &[1, 2, 0, 0x10, 0, 0]);
     let mut ctx = DldContext::new(io);
     ctx.sync_with_rom().await.unwrap();
     assert_eq!(&ctx.transport.writes[0][..5], &[0xBE, 0x50, 7, 1, 1]);
+    // Real RAM programmer emits MsgType::SectorSize (0x60) with 6-byte [version, sector_mask].
+    ctx.programmer_sync().await.unwrap();
+    assert_eq!(ctx.programmer_version, 0x0105);
+    // Legacy simulator MsgType::Sync (0x50) remains accepted for compatibility.
     ctx.programmer_sync().await.unwrap();
     assert_eq!(ctx.programmer_version, 0x0201);
     ctx.sync_retries = 2;
@@ -669,4 +674,27 @@ async fn handshake_and_bounded_retries() {
         Err(DldError::Timeout(_))
     ));
     assert_eq!(ctx.transport.flushes, 2);
+}
+
+#[test]
+fn parses_external_or_synthetic_multi_version_programmer_artifacts() {
+    for entry in [0x2001_0644u32, 0x0405_0844u32, 0x0410_061Cu32] {
+        let raw = ProgrammerBin::build_synthetic(entry, &[0x12, 0x34, 0x56, 0x78], "BUILD=OK");
+        let parsed = ProgrammerBin::parse(&raw).unwrap();
+        assert_eq!(parsed.header.version, 5);
+        assert_eq!(parsed.code_address, entry);
+        assert_eq!(parsed.computed_code_crc(), parsed.code_crc);
+        assert!(!parsed.code.is_empty());
+    }
+    if let Ok(dir) = std::env::var("BES_TEST_PROGRAMMER_DIR") {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "bin")
+                && let Ok(raw) = std::fs::read(&path)
+                && let Ok(parsed) = ProgrammerBin::parse(&raw)
+            {
+                assert_eq!(parsed.computed_code_crc(), parsed.code_crc);
+            }
+        }
+    }
 }

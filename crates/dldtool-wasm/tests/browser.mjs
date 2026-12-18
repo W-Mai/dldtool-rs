@@ -49,14 +49,14 @@ class Device {
     assert.equal(data.reduce((sum,b)=>sum+b,0)&255,255);
     const [_,kind,seq]=data; const payload=data.slice(4,-1);
     switch(kind) {
-      case 0x50: assert.deepEqual([...payload],[1]); this.reply(kind,seq,[2]); break;
+      case 0x50: assert.deepEqual([...payload],[1]); this.reply(kind,seq,[2,5,0]); break;
       case 0x53:
         assert.equal(word(payload),0x0410061c); this.codeLen=word(payload,4); this.codeCrc=word(payload,8);
         this.reply(kind,seq,[0]); break;
       case 0x54:
         assert.equal(seq,0xa2); assert.deepEqual([...payload],[0,0,0]);
         this.waiting={kind,seq,len:this.codeLen,crc:this.codeCrc,bytes:[]}; break;
-      case 0x55: assert.equal(payload.length,0); this.reply(0x50,0,[1,2,0,0x10,0,0]); break;
+      case 0x55: assert.equal(payload.length,0); this.reply(0x60,0,[5,1,0,0x10,0,0]); break;
       case 0x65:
         switch(payload[0]) {
           case 0x14: this.reply(kind,seq,[0,1,0,1]); break;

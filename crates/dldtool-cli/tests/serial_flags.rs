@@ -97,18 +97,26 @@ fn unsupported_write_address_is_explicit_and_verbose_alias_is_effective() {
 mod pty {
     use dldtool_core::{BOOT_MAGIC_NUMBER, Packet, ProgrammerBin, crc32};
     use std::{
+        os::unix::fs::OpenOptionsExt,
         path::PathBuf,
         process::Stdio,
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_serial::{SerialPort, SerialStream};
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+    static PTY_LOCK: Mutex<()> = Mutex::new(());
     struct Files(PathBuf);
     impl Files {
         fn new() -> Self {
             let p = std::env::temp_dir().join(format!(
-                "dldtool-flags-{}-{}",
+                "dldtool-flags-{}-{}-{}",
                 std::process::id(),
+                NEXT_ID.fetch_add(1, Ordering::Relaxed),
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap()
@@ -129,12 +137,14 @@ mod pty {
         }
     }
     fn pair() -> (SerialStream, std::fs::File, String) {
+        let _guard = PTY_LOCK.lock().unwrap();
         let (master, mut slave) = SerialStream::pair().unwrap();
         slave.set_exclusive(false).unwrap();
         let name = slave.name().unwrap();
         let hold = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOCTTY)
             .open(&name)
             .unwrap();
         drop(slave);
@@ -171,7 +181,7 @@ mod pty {
         reply(io, &code, &[0x20]).await;
         receive(io, 0x55).await;
         io.write_all(
-            &Packet::new_with_checksum_mode(0x50, 0, &[5, 1, 0, 0x10, 0, 0], true)
+            &Packet::new_with_checksum_mode(0x60, 0, &[5, 1, 0, 0x10, 0, 0], true)
                 .unwrap()
                 .to_bytes(),
         )

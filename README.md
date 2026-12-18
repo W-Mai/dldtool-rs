@@ -119,7 +119,7 @@ The execution engine was cross-checked against the vendor tool's packet construc
 
 - Transmitted frames include `0xBE` in the additive checksum. The packet codec also exposes the prefix-excluding variant; receive parsing accepts both conventions.
 - Programmer code offsets: v1/v3 `0x41C`, v2 `0x128`, v4+ `0x61C`. The final file word is the RAM load address; the code CRC is computed over the transferred segment, excluding that trailing address.
-- CODE_INFO contains address, length, CRC. CODE and SIG use a control frame followed by raw bytes. RUN is sent without consuming a separate ACK; the following frame is programmer SYNC.
+- CODE_INFO contains address, length, CRC. CODE and SIG use a control frame followed by raw bytes. RUN is sent without consuming a separate ACK; the following 6-byte programmer startup frame carries `TYPE_SECTOR_SIZE` (`0x60`, with `TYPE_SYNC` `0x50` also accepted for simulator compatibility).
 - Flash sectors carry byte length, CRC and sector index followed by raw bytes. ACK type, sequence, status and sector index are validated.
 - Cryptographic signature validation belongs to the ROM. Host parsing is not a cryptographic authenticity check.
 
