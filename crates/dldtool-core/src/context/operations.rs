@@ -295,6 +295,61 @@ impl<T: Transport> DldContext<T> {
             DldCommand::ConfigureDualChip { target, mode } => {
                 self.set_dual_chip_target(*target, *mode).await?
             }
+            DldCommand::FlashId { target } => {
+                let resolved = if *target == crate::ChipTarget::Boot
+                    && let Some(ctrl) = self.flash_controllers
+                {
+                    crate::ChipTarget::Index(ctrl.boot_index)
+                } else {
+                    *target
+                };
+                let id = self.get_flash_id(*target).await?;
+                self.transition(CommState::CmdDone);
+                return Ok(CommandResult::FlashId {
+                    target: resolved,
+                    id,
+                });
+            }
+            DldCommand::FlashSize { target } => {
+                let resolved = if *target == crate::ChipTarget::Boot
+                    && let Some(ctrl) = self.flash_controllers
+                {
+                    crate::ChipTarget::Index(ctrl.boot_index)
+                } else {
+                    *target
+                };
+                let size = self.get_flash_size(*target).await?;
+                self.transition(CommState::CmdDone);
+                return Ok(CommandResult::FlashSize {
+                    target: resolved,
+                    size,
+                });
+            }
+            DldCommand::FlashUniqueId { target } => {
+                let resolved = if *target == crate::ChipTarget::Boot
+                    && let Some(ctrl) = self.flash_controllers
+                {
+                    crate::ChipTarget::Index(ctrl.boot_index)
+                } else {
+                    *target
+                };
+                let unique_id = self.get_flash_unique_id(*target).await?;
+                self.transition(CommState::CmdDone);
+                return Ok(CommandResult::FlashUniqueId {
+                    target: resolved,
+                    unique_id,
+                });
+            }
+            DldCommand::FlashInfo { target } => {
+                let info = self.get_flash_info(*target).await?;
+                self.transition(CommState::CmdDone);
+                return Ok(CommandResult::FlashInfo(info));
+            }
+            DldCommand::SectorInfo { addr } => {
+                let info = self.get_sector_info(*addr).await?;
+                self.transition(CommState::CmdDone);
+                return Ok(CommandResult::SectorInfo(info));
+            }
             DldCommand::PreparedImage(image) => {
                 self.select_chip(image.chip, image.security).await?;
                 self.burn_prepared(image).await?;

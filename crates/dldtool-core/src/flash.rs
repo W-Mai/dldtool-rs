@@ -25,6 +25,27 @@ pub struct FlashControllers {
     pub boot_index: u8,
     pub valid_map: u8,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlashChipInfo {
+    pub target: ChipTarget,
+    pub jedec_id: Option<[u8; 3]>,
+    pub unique_id: Option<[u8; 16]>,
+    pub size: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlashInfo {
+    pub controllers: FlashControllers,
+    pub chips: Vec<FlashChipInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SectorInfo {
+    pub requested_addr: u32,
+    pub sector_addr: u32,
+    pub sector_len: u32,
+}
 impl FlashControllers {
     pub const fn legacy() -> Self {
         Self {
@@ -106,9 +127,31 @@ pub fn erase_payload(target: ChipTarget, version: u16) -> Result<Vec<u8>, DldErr
     Ok(data)
 }
 pub fn size_payload(target: ChipTarget, version: u16) -> Result<Vec<u8>, DldError> {
+    if version < 0x0101 {
+        return Err(unsupported(version));
+    }
     let mut data = erase_payload(target, version)?;
     data[0] = 0x13;
     Ok(data)
+}
+pub fn id_payload(target: ChipTarget, version: u16) -> Result<Vec<u8>, DldError> {
+    if version < 0x0101 {
+        return Err(unsupported(version));
+    }
+    let mut data = erase_payload(target, version)?;
+    data[0] = 0x11;
+    Ok(data)
+}
+pub fn unique_id_payload(target: ChipTarget, version: u16) -> Result<Vec<u8>, DldError> {
+    if version < 0x0101 {
+        return Err(unsupported(version));
+    }
+    let mut data = erase_payload(target, version)?;
+    data[0] = 0x12;
+    Ok(data)
+}
+pub fn sector_info_payload(addr: u32) -> [u8; 4] {
+    addr.to_le_bytes()
 }
 pub fn dual_payload(
     target: ChipTarget,
@@ -152,6 +195,29 @@ mod tests {
             size_payload(ChipTarget::Address(0x10000000), 0x0105).unwrap(),
             [0x13, 0, 0, 0, 0x10, 0]
         );
+        assert!(id_payload(ChipTarget::Index(0), 0x0100).is_err());
+        assert_eq!(id_payload(ChipTarget::Index(0), 0x0102).unwrap(), [0x11]);
+        assert_eq!(
+            id_payload(ChipTarget::Index(2), 0x0103).unwrap(),
+            [0x11, 2, 0]
+        );
+        assert_eq!(
+            id_payload(ChipTarget::Address(0x10000000), 0x0105).unwrap(),
+            [0x11, 0, 0, 0, 0x10, 0]
+        );
+        assert_eq!(
+            unique_id_payload(ChipTarget::Index(0), 0x0102).unwrap(),
+            [0x12]
+        );
+        assert_eq!(
+            unique_id_payload(ChipTarget::Index(3), 0x0103).unwrap(),
+            [0x12, 3, 0]
+        );
+        assert_eq!(
+            unique_id_payload(ChipTarget::Address(0x10000000), 0x0105).unwrap(),
+            [0x12, 0, 0, 0, 0x10, 0]
+        );
+        assert_eq!(sector_info_payload(0x0C010204), [4, 2, 1, 0x0C]);
         assert!(dual_payload(ChipTarget::Index(0), DualChipMode::Flash, 0x0104).is_err());
         assert_eq!(
             dual_payload(ChipTarget::Index(3), DualChipMode::FlashAndSecReg, 0x0105).unwrap(),

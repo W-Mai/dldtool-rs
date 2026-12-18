@@ -29,6 +29,33 @@ fn controller_index(s: &str, allow_all: bool) -> Result<ChipTarget> {
     };
     Ok(target)
 }
+pub fn parse_chip_target(
+    chip: Option<u8>,
+    addr: Option<u32>,
+    all: bool,
+    default: ChipTarget,
+    allow_all: bool,
+) -> Result<ChipTarget> {
+    ensure!(
+        (chip.is_some() as u8) + (addr.is_some() as u8) + (all as u8) <= 1,
+        "conflicting controller target selectors"
+    );
+    ensure!(
+        !all || allow_all,
+        "all controllers target is not supported for this operation"
+    );
+    let target = if all {
+        ChipTarget::All
+    } else if let Some(addr) = addr {
+        ChipTarget::Address(addr)
+    } else if let Some(index) = chip {
+        ChipTarget::Index(index)
+    } else {
+        default
+    };
+    target.validate(allow_all)?;
+    Ok(target)
+}
 
 pub fn image(s: &str, security: bool) -> Result<C> {
     let (addr, rest) = s
@@ -219,6 +246,45 @@ pub fn operation_queue(
                 target: chip.map(ChipTarget::Index).unwrap_or(ChipTarget::All),
             }),
             "--erase-chip" => out.push(C::EraseChip { chip }),
+            "--flash-info" => out.push(C::FlashInfo {
+                target: chip.map(ChipTarget::Index).unwrap_or(ChipTarget::All),
+            }),
+            "--flash-info-index" => out.push(C::FlashInfo {
+                target: controller_index(value()?, true)?,
+            }),
+            "--flash-info-addr" => out.push(C::FlashInfo {
+                target: ChipTarget::Address(number(value()?)?),
+            }),
+            "--flash-id" => out.push(C::FlashId {
+                target: chip.map(ChipTarget::Index).unwrap_or(ChipTarget::Boot),
+            }),
+            "--flash-id-index" => out.push(C::FlashId {
+                target: controller_index(value()?, false)?,
+            }),
+            "--flash-id-addr" => out.push(C::FlashId {
+                target: ChipTarget::Address(number(value()?)?),
+            }),
+            "--flash-size" => out.push(C::FlashSize {
+                target: chip.map(ChipTarget::Index).unwrap_or(ChipTarget::Boot),
+            }),
+            "--flash-size-index" => out.push(C::FlashSize {
+                target: controller_index(value()?, false)?,
+            }),
+            "--flash-size-addr" => out.push(C::FlashSize {
+                target: ChipTarget::Address(number(value()?)?),
+            }),
+            "--flash-unique-id" => out.push(C::FlashUniqueId {
+                target: chip.map(ChipTarget::Index).unwrap_or(ChipTarget::Boot),
+            }),
+            "--flash-unique-id-index" => out.push(C::FlashUniqueId {
+                target: controller_index(value()?, false)?,
+            }),
+            "--flash-unique-id-addr" => out.push(C::FlashUniqueId {
+                target: ChipTarget::Address(number(value()?)?),
+            }),
+            "--sector-info" => out.push(C::SectorInfo {
+                addr: number(value()?)?,
+            }),
             "--read32" => out.push(C::Read32 {
                 addr: number(value()?)?,
             }),

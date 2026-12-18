@@ -90,3 +90,93 @@ fn new_erase_forms_cannot_bypass_confirmation() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("requires --yes"));
     }
 }
+
+#[test]
+fn flash_and_sector_info_parse_across_declarative_run_legacy_and_task() {
+    let job = Cli::try_parse_from([
+        "bes-dldtool",
+        "flash-info",
+        "unused",
+        "pgm.bin",
+        "--chip",
+        "2",
+    ])
+    .unwrap()
+    .compile()
+    .unwrap();
+    assert_eq!(
+        job.commands,
+        [C::FlashInfo {
+            target: T::Index(2)
+        }]
+    );
+
+    let job = Cli::try_parse_from([
+        "bes-dldtool",
+        "sector-info",
+        "unused",
+        "pgm.bin",
+        "--addr",
+        "0x10000000",
+    ])
+    .unwrap()
+    .compile()
+    .unwrap();
+    assert_eq!(job.commands, [C::SectorInfo { addr: 0x10000000 }]);
+
+    assert_eq!(
+        parse(&[
+            "--flash-info",
+            "--flash-id-index",
+            "-1",
+            "--flash-size-addr",
+            "0x10000000",
+            "--flash-unique-id-index",
+            "3",
+            "--sector-info",
+            "0x10001000",
+        ])
+        .unwrap(),
+        [
+            C::FlashInfo { target: T::All },
+            C::FlashId { target: T::Boot },
+            C::FlashSize {
+                target: T::Address(0x10000000)
+            },
+            C::FlashUniqueId {
+                target: T::Index(3)
+            },
+            C::SectorInfo { addr: 0x10001000 },
+        ]
+    );
+
+    let toml = r#"
+[device]
+programmer = "pgm.bin"
+[[task]]
+name = "inspect"
+ops = [
+  { kind = "flash-info" },
+  { kind = "flash-id", chip = 1 },
+  { kind = "flash-size", addr = "0x10000000" },
+  { kind = "flash-unique-id" },
+  { kind = "sector-info", addr = "0x10002000" },
+]
+"#;
+    let (_, commands, _) =
+        dldtool_cli::task::parse(toml, "inspect", std::path::Path::new(".")).unwrap();
+    assert_eq!(
+        commands,
+        [
+            C::FlashInfo { target: T::All },
+            C::FlashId {
+                target: T::Index(1)
+            },
+            C::FlashSize {
+                target: T::Address(0x10000000)
+            },
+            C::FlashUniqueId { target: T::Boot },
+            C::SectorInfo { addr: 0x10002000 },
+        ]
+    );
+}

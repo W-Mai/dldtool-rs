@@ -1,7 +1,7 @@
-use crate::queue::{image, number, operation_queue, pair};
+use crate::queue::{image, number, operation_queue, pair, parse_chip_target};
 use anyhow::{Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
-use dldtool_core::DldCommand;
+use dldtool_core::{ChipTarget, DldCommand};
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
@@ -128,6 +128,20 @@ pub enum Command {
         #[arg(long)]
         chip: Option<u8>,
     },
+    FlashInfo {
+        #[command(flatten)]
+        endpoint: Endpoint,
+        #[arg(long)]
+        chip: Option<u8>,
+        #[arg(long, value_parser = number)]
+        addr: Option<u32>,
+    },
+    SectorInfo {
+        #[command(flatten)]
+        endpoint: Endpoint,
+        #[arg(long = "addr", required = true)]
+        addrs: Vec<String>,
+    },
     EfuseRead {
         #[command(flatten)]
         endpoint: Endpoint,
@@ -220,6 +234,23 @@ impl Cli {
             Command::EraseChip { endpoint, chip } => {
                 (endpoint, vec![DldCommand::EraseChip { chip }])
             }
+            Command::FlashInfo {
+                endpoint,
+                chip,
+                addr,
+            } => (
+                endpoint,
+                vec![DldCommand::FlashInfo {
+                    target: parse_chip_target(chip, addr, false, ChipTarget::All, true)?,
+                }],
+            ),
+            Command::SectorInfo { endpoint, addrs } => (
+                endpoint,
+                addrs
+                    .iter()
+                    .map(|s| Ok(DldCommand::SectorInfo { addr: number(s)? }))
+                    .collect::<Result<_>>()?,
+            ),
             Command::EfuseRead { endpoint, pages } => (
                 endpoint,
                 pages

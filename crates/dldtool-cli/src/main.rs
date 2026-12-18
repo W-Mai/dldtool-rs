@@ -2,8 +2,20 @@
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use dldtool_cli::cli::Cli;
-use dldtool_core::{CommandResult, DldCommand, DldContext, DldError, ProgrammerBin};
+use dldtool_core::{ChipTarget, CommandResult, DldCommand, DldContext, DldError, ProgrammerBin};
 use dldtool_transport::TokioSerialTransport;
+
+fn format_target(target: ChipTarget) -> String {
+    match target {
+        ChipTarget::Boot => "boot".into(),
+        ChipTarget::All => "all".into(),
+        ChipTarget::Index(index) => index.to_string(),
+        ChipTarget::Address(addr) => format!("0x{addr:08X}"),
+    }
+}
+fn format_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -90,6 +102,55 @@ async fn main() -> Result<()> {
             }
             CommandResult::Efuse { page, value } => {
                 println!("[EFUSE_READ] PAGE={page} VAL=0x{value:04X}")
+            }
+            CommandResult::FlashId { target, id } => {
+                println!(
+                    "[FLASH_ID] TARGET={} JEDEC={:02X}-{:02X}-{:02X}",
+                    format_target(target),
+                    id[0],
+                    id[1],
+                    id[2]
+                );
+            }
+            CommandResult::FlashSize { target, size } => {
+                println!("[FLASH_SIZE] TARGET={} SIZE={size}", format_target(target));
+            }
+            CommandResult::FlashUniqueId { target, unique_id } => {
+                println!(
+                    "[FLASH_UNIQUE_ID] TARGET={} UID={}",
+                    format_target(target),
+                    format_hex(&unique_id)
+                );
+            }
+            CommandResult::FlashInfo(info) => {
+                println!(
+                    "[FLASH_CTRL] COUNT={} BOOT={} VALID_MAP=0x{:02X}",
+                    info.controllers.count, info.controllers.boot_index, info.controllers.valid_map
+                );
+                for chip in info.chips {
+                    let jedec = chip
+                        .jedec_id
+                        .map(|id| format!("{:02X}-{:02X}-{:02X}", id[0], id[1], id[2]))
+                        .unwrap_or_else(|| "none".into());
+                    let size = chip
+                        .size
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "unsupported".into());
+                    let uid = chip
+                        .unique_id
+                        .map(|u| format_hex(&u))
+                        .unwrap_or_else(|| "none".into());
+                    println!(
+                        "[FLASH_INFO] TARGET={} JEDEC={jedec} SIZE={size} UID={uid}",
+                        format_target(chip.target)
+                    );
+                }
+            }
+            CommandResult::SectorInfo(info) => {
+                println!(
+                    "[SECTOR_INFO] QUERY=0x{:08X} ADDR=0x{:08X} LEN=0x{:08X}",
+                    info.requested_addr, info.sector_addr, info.sector_len
+                );
             }
             CommandResult::Done => {}
         }

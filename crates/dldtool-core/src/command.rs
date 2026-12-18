@@ -48,6 +48,21 @@ pub enum DldCommand {
         target: crate::ChipTarget,
         mode: DualChipMode,
     },
+    FlashId {
+        target: crate::ChipTarget,
+    },
+    FlashSize {
+        target: crate::ChipTarget,
+    },
+    FlashUniqueId {
+        target: crate::ChipTarget,
+    },
+    FlashInfo {
+        target: crate::ChipTarget,
+    },
+    SectorInfo {
+        addr: u32,
+    },
     LegacyImage(crate::image::LegacyImage),
     PreparedImage(crate::image::PreparedImage),
     ImageMagic {
@@ -157,8 +172,14 @@ impl DldCommand {
         use crate::DldError;
         let invalid = || DldError::Protocol("invalid command range or options".into());
         let (addr, len, chip) = match self {
-            Self::EraseTarget { target } => return target.validate(true),
-            Self::ConfigureDualChip { target, .. } => return target.validate(false),
+            Self::EraseTarget { target } | Self::FlashInfo { target } => {
+                return target.validate(true);
+            }
+            Self::ConfigureDualChip { target, .. }
+            | Self::FlashId { target }
+            | Self::FlashSize { target }
+            | Self::FlashUniqueId { target } => return target.validate(false),
+            Self::SectorInfo { .. } => return Ok(()),
             Self::LegacyImage(image) => return image.validate(),
             Self::PreparedImage(image) => return image.validate(),
             Self::ImageMagic { addr, .. } => (*addr, 4, None),

@@ -1,6 +1,6 @@
-use crate::queue::{number, validate};
+use crate::queue::{number, parse_chip_target, validate};
 use anyhow::{Context, Result, ensure};
-use dldtool_core::{DldCommand as C, DualChipMode};
+use dldtool_core::{ChipTarget, DldCommand as C, DualChipMode};
 use serde::{Deserialize, Deserializer};
 use std::{
     collections::HashSet,
@@ -104,6 +104,27 @@ enum Operation {
         chip: u8,
         mode: u8,
     },
+    FlashInfo {
+        chip: Option<u8>,
+        addr: Option<Word>,
+        #[serde(default)]
+        all: bool,
+    },
+    FlashId {
+        chip: Option<u8>,
+        addr: Option<Word>,
+    },
+    FlashSize {
+        chip: Option<u8>,
+        addr: Option<Word>,
+    },
+    FlashUniqueId {
+        chip: Option<u8>,
+        addr: Option<Word>,
+    },
+    SectorInfo {
+        addr: Word,
+    },
     Ramrun,
     Reboot,
     Shutdown,
@@ -169,6 +190,19 @@ impl Operation {
                 chip,
                 mode: DualChipMode::from_u8(mode).context("invalid dual-chip mode")?,
             },
+            Self::FlashInfo { chip, addr, all } => C::FlashInfo {
+                target: parse_chip_target(chip, addr.map(|w| w.0), all, ChipTarget::All, true)?,
+            },
+            Self::FlashId { chip, addr } => C::FlashId {
+                target: parse_chip_target(chip, addr.map(|w| w.0), false, ChipTarget::Boot, false)?,
+            },
+            Self::FlashSize { chip, addr } => C::FlashSize {
+                target: parse_chip_target(chip, addr.map(|w| w.0), false, ChipTarget::Boot, false)?,
+            },
+            Self::FlashUniqueId { chip, addr } => C::FlashUniqueId {
+                target: parse_chip_target(chip, addr.map(|w| w.0), false, ChipTarget::Boot, false)?,
+            },
+            Self::SectorInfo { addr } => C::SectorInfo { addr: addr.0 },
             Self::Ramrun => C::Ramrun,
             Self::Reboot => C::Reboot,
             Self::Shutdown => C::Shutdown,

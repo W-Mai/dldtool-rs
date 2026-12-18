@@ -25,8 +25,28 @@ impl CancellationToken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandResult {
     Done,
-    Memory { addr: u32, value: u32 },
-    Efuse { page: u8, value: u16 },
+    Memory {
+        addr: u32,
+        value: u32,
+    },
+    Efuse {
+        page: u8,
+        value: u16,
+    },
+    FlashId {
+        target: crate::ChipTarget,
+        id: [u8; 3],
+    },
+    FlashSize {
+        target: crate::ChipTarget,
+        size: u32,
+    },
+    FlashUniqueId {
+        target: crate::ChipTarget,
+        unique_id: [u8; 16],
+    },
+    FlashInfo(crate::FlashInfo),
+    SectorInfo(crate::SectorInfo),
 }
 
 pub struct DldContext<T: Transport> {
@@ -35,6 +55,7 @@ pub struct DldContext<T: Transport> {
     pub send_seq: u8,
     pub programmer_version: u16,
     pub flash_controllers: Option<crate::FlashControllers>,
+    pub flash_chips: [Option<crate::FlashChipInfo>; crate::MAX_FLASH_CONTROLLERS as usize],
     pub current_chip: Option<u8>,
     pub current_dual_mode: Option<crate::DualChipMode>,
     pub do_reboot: bool,
@@ -58,6 +79,7 @@ impl<T: Transport> DldContext<T> {
             send_seq: 0,
             programmer_version: 0,
             flash_controllers: None,
+            flash_chips: std::array::from_fn(|_| None),
             current_chip: None,
             current_dual_mode: None,
             do_reboot: false,
@@ -99,6 +121,7 @@ impl<T: Transport> DldContext<T> {
     }
     pub async fn close(&mut self) -> Result<(), DldError> {
         self.flash_controllers = None;
+        self.flash_chips = std::array::from_fn(|_| None);
         self.current_chip = None;
         self.current_dual_mode = None;
         self.programmer_version = 0;
@@ -272,6 +295,7 @@ impl<T: Transport> DldContext<T> {
 
     pub async fn programmer_sync(&mut self) -> Result<(), DldError> {
         self.flash_controllers = None;
+        self.flash_chips = std::array::from_fn(|_| None);
         self.current_chip = None;
         self.current_dual_mode = None;
         self.programmer_version = 0;

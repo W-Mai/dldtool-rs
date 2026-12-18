@@ -159,3 +159,116 @@ async fn assert_ramrun_session(
         "unexpected trailing command after RAM-run completion"
     );
 }
+
+#[tokio::test]
+async fn executable_queries_flash_and_sector_info_through_a_real_pty() {
+    let root = std::env::temp_dir().join(format!(
+        "dldtool-cli-info-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let fixture = Fixture(root);
+    let path = fixture.0.join("programmer.bin");
+    std::fs::write(
+        &path,
+        ProgrammerBin::build_synthetic(0x0410061c, &[1, 2, 3, 4], ""),
+    )
+    .unwrap();
+    let (mut device, mut held_slave) = SerialStream::pair().unwrap();
+    held_slave.set_exclusive(false).unwrap();
+    let port = held_slave.name().unwrap();
+    let _slave_lifetime = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&port)
+        .unwrap();
+    drop(held_slave);
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_bes-dldtool"))
+        .args([
+            "--no-sync",
+            "--no-shutdown",
+            "run",
+            port.as_str(),
+            path.to_str().unwrap(),
+            "--flash-info",
+            "--sector-info",
+            "0x10040100",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let device_task = async {
+        let info = receive(&mut device, 0x53).await;
+        reply(&mut device, 0x53, info.seq, &[0]).await;
+        let code = receive(&mut device, 0x54).await;
+        let mut raw = [0; 4];
+        device.read_exact(&mut raw).await.unwrap();
+        reply(&mut device, 0x54, code.seq, &[0x20]).await;
+        receive(&mut device, 0x55).await;
+        reply(&mut device, 0x50, 0, &[5, 1, 0, 0x10, 0, 0]).await;
+        let ctrl = receive(&mut device, 0x65).await;
+        assert_eq!(ctrl.payload, [0x14]);
+        reply(&mut device, 0x65, ctrl.seq, &[0, 2, 1, 0b10]).await;
+        let jedec = receive(&mut device, 0x65).await;
+        assert_eq!(jedec.payload, [0x11, 1, 0]);
+        reply(&mut device, 0x65, jedec.seq, &[0, 0x85, 0x60, 0x18]).await;
+        let uid = receive(&mut device, 0x65).await;
+        assert_eq!(uid.payload, [0x12, 1, 0]);
+        reply(
+            &mut device,
+            0x65,
+            uid.seq,
+            &[
+                0, 0xAA, 0xBB, 0xCC, 0xDD, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+            ],
+        )
+        .await;
+        let size = receive(&mut device, 0x65).await;
+        assert_eq!(size.payload, [0x13, 1, 0]);
+        reply(&mut device, 0x65, size.seq, &[0, 0, 0, 0x80, 0]).await;
+        let sec = receive(&mut device, 0x66).await;
+        assert_eq!(sec.payload, [0x00, 0x01, 0x04, 0x10]);
+        reply(
+            &mut device,
+            0x66,
+            sec.seq,
+            &[0, 0, 0x00, 0x04, 0x10, 0, 0x10, 0, 0],
+        )
+        .await;
+    };
+    let process = async {
+        let output = child.wait_with_output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let (_, output) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(device_task, process)
+    })
+    .await
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("[FLASH_CTRL] COUNT=2 BOOT=1 VALID_MAP=0x02"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "[FLASH_INFO] TARGET=1 JEDEC=85-60-18 SIZE=8388608 UID=AABBCCDD0102030405060708090A0B0C"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("[SECTOR_INFO] QUERY=0x10040100 ADDR=0x10040000 LEN=0x00001000"),
+        "{stdout}"
+    );
+}

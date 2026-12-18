@@ -17,7 +17,10 @@ pub mod efuse_cmd;
 pub mod error;
 pub mod flash;
 pub mod flash_cmd;
-pub use flash::{ChipTarget, FlashControllers, MAX_FLASH_CONTROLLERS};
+pub use flash::{
+    ChipTarget, FlashChipInfo, FlashControllers, FlashInfo, MAX_FLASH_CONTROLLERS, SectorInfo,
+    id_payload, sector_info_payload, size_payload, unique_id_payload,
+};
 pub mod mem_cmd;
 pub mod msg_type;
 pub mod packet;

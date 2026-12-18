@@ -155,6 +155,166 @@ async fn address_erase_queries_size_and_uses_a_separate_timeout() {
 }
 
 #[tokio::test]
+async fn flash_info_shares_cached_queries_and_reuses_size_for_erase() {
+    let mut io = Script::default();
+    let uid = [
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E,
+        0x1F,
+    ];
+    let mut uid_reply = vec![0];
+    uid_reply.extend(uid);
+    io.reply(0x65, 0, &[0, 4, 2, 0b0101]);
+    io.reply(0x65, 1, &[0, 0x85, 0x60, 0x18]);
+    io.reply(0x65, 2, &uid_reply);
+    io.reply(0x65, 3, &[0, 0, 0, 0x40, 0]);
+    io.reply(0x65, 4, &[0]);
+    io.reply(0x66, 5, &[0, 0, 0, 0x20, 0x0C, 0, 0x10, 0, 0]);
+    let mut ctx = DldContext::new(io);
+    ctx.programmer_version = 0x0105;
+    ctx.programmer_config().await.unwrap();
+    let info = ctx
+        .dispatch(&DldCommand::FlashInfo {
+            target: ChipTarget::Boot,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        info,
+        CommandResult::FlashInfo(FlashInfo {
+            controllers: FlashControllers {
+                count: 4,
+                boot_index: 2,
+                valid_map: 0b0101,
+            },
+            chips: vec![FlashChipInfo {
+                target: ChipTarget::Index(2),
+                jedec_id: Some([0x85, 0x60, 0x18]),
+                unique_id: Some(uid),
+                size: Some(4 * 1024 * 1024),
+            }],
+        })
+    );
+    // Subsequent queries and erase on the same controller index reuse the cached values without extra I/O.
+    assert_eq!(
+        ctx.dispatch(&DldCommand::FlashId {
+            target: ChipTarget::Boot
+        })
+        .await
+        .unwrap(),
+        CommandResult::FlashId {
+            target: ChipTarget::Index(2),
+            id: [0x85, 0x60, 0x18]
+        }
+    );
+    assert_eq!(
+        ctx.dispatch(&DldCommand::FlashSize {
+            target: ChipTarget::Index(2)
+        })
+        .await
+        .unwrap(),
+        CommandResult::FlashSize {
+            target: ChipTarget::Index(2),
+            size: 4 * 1024 * 1024
+        }
+    );
+    ctx.erase_target(ChipTarget::Boot).await.unwrap();
+    assert_eq!(ctx.transport.writes.len(), 5);
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[1], true)
+            .unwrap()
+            .payload,
+        [0x11, 2, 0]
+    );
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[2], true)
+            .unwrap()
+            .payload,
+        [0x12, 2, 0]
+    );
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[3], true)
+            .unwrap()
+            .payload,
+        [0x13, 2, 0]
+    );
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[4], true)
+            .unwrap()
+            .payload,
+        [0x31, 2, 0]
+    );
+    let sector = ctx
+        .dispatch(&DldCommand::SectorInfo { addr: 0x0C200123 })
+        .await
+        .unwrap();
+    assert_eq!(
+        sector,
+        CommandResult::SectorInfo(SectorInfo {
+            requested_addr: 0x0C200123,
+            sector_addr: 0x0C200000,
+            sector_len: 0x1000,
+        })
+    );
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[5], true)
+            .unwrap()
+            .payload,
+        [0x23, 0x01, 0x20, 0x0C]
+    );
+}
+
+#[tokio::test]
+async fn flash_info_old_version_gates_and_malformed_replies_fail_explicitly() {
+    let mut io = Script::default();
+    io.reply(0x65, 0, &[0, 0xEF, 0x40, 0x16]);
+    io.reply(0x65, 1, &[0; 17]);
+    let mut ctx = DldContext::new(io);
+    ctx.programmer_version = 0x0102;
+    ctx.programmer_config().await.unwrap();
+    // On 0x0102, FlashInfo skips size (returning None) and uses 1-byte [0x11]/[0x12] payloads.
+    let CommandResult::FlashInfo(info) = ctx
+        .dispatch(&DldCommand::FlashInfo {
+            target: ChipTarget::All,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected FlashInfo");
+    };
+    assert_eq!(info.chips[0].size, None);
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[0], true)
+            .unwrap()
+            .payload,
+        [0x11]
+    );
+    assert_eq!(
+        Packet::parse_with_checksum_mode(&ctx.transport.writes[1], true)
+            .unwrap()
+            .payload,
+        [0x12]
+    );
+    // Version 0x0100 rejects Flash ID/UniqueId/Size queries before writing.
+    ctx.programmer_version = 0x0100;
+    ctx.flash_chips = std::array::from_fn(|_| None);
+    assert!(matches!(
+        ctx.get_flash_id(ChipTarget::Boot).await,
+        Err(DldError::UnsupportedByProgrammerVersion { version: 0x0100 })
+    ));
+    assert_eq!(ctx.transport.writes.len(), 2);
+
+    // Malformed reply lengths fail rather than returning fabricated data.
+    let mut bad = Script::default();
+    bad.reply(0x65, 0, &[0, 1, 2]); // 2 bytes instead of 3 for JEDEC ID
+    bad.reply(0x66, 1, &[0, 1, 2, 3, 4]); // 4 bytes instead of 8 for SectorInfo
+    let mut ctx = DldContext::new(bad);
+    ctx.programmer_version = 0x0105;
+    ctx.flash_controllers = Some(FlashControllers::legacy());
+    assert!(ctx.get_flash_id(ChipTarget::Boot).await.is_err());
+    assert!(ctx.get_sector_info(0x10000000).await.is_err());
+}
+
+#[tokio::test]
 async fn usb_window_waits_for_contiguous_completion_before_sliding() {
     let mut io = Script::default();
     io.reply(0x61, 0, &[0]);
