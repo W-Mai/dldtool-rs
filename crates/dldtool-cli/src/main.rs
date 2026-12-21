@@ -172,7 +172,7 @@ async fn run_stage(
     Ok(results)
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let job = Cli::parse().compile()?;
     tracing_subscriber::fmt()

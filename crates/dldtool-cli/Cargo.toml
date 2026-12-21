@@ -13,13 +13,13 @@ path = "src/main.rs"
 [dependencies]
 dldtool-core = { path = "../dldtool-core" }
 dldtool-transport = { path = "../dldtool-transport" }
-clap = { version = "4", features = ["derive"] }
-tokio = { version = "1", features = ["full"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "signal", "time", "io-util", "sync"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
 anyhow = "1"
-serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
 libc = "0.2"
