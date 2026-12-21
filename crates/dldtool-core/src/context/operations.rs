@@ -315,7 +315,11 @@ impl<T: Transport> DldContext<T> {
         self.transition(CommState::CmdDone);
         Ok(())
     }
-    async fn burn_prepared(&mut self, image: &crate::PreparedImage) -> Result<(), DldError> {
+    async fn burn_prepared_with_progress(
+        &mut self,
+        image: &crate::PreparedImage,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<(), DldError> {
         let data = image.masked_data()?;
         let len = data.len() as u32;
         if let Some(offset) = image.remap {
@@ -326,9 +330,10 @@ impl<T: Transport> DldContext<T> {
             .await?;
         }
         let mut result = if image.security {
-            self.sec_reg_burn(image.addr, &data).await
+            self.burn_stream(image.addr, &data, true, progress).await
         } else {
-            self.burn_file(image.addr, &data).await
+            self.burn_file_with_progress(image.addr, &data, progress)
+                .await
         };
         if result.is_ok() {
             for write in &image.magic {
@@ -359,6 +364,7 @@ impl<T: Transport> DldContext<T> {
         magic: Option<u32>,
         remap: Option<u32>,
         both: bool,
+        progress: &mut dyn FnMut(usize, usize),
     ) -> Result<(), DldError> {
         let len = range(addr, data.len())?;
         if both && remap.is_none() {
@@ -384,7 +390,7 @@ impl<T: Transport> DldContext<T> {
         if magic.is_some() {
             image[..4].fill(0xFF);
         }
-        let mut result = self.burn_file(addr, &image).await;
+        let mut result = self.burn_file_with_progress(addr, &image, progress).await;
         if result.is_ok()
             && let Some(magic) = magic
         {
@@ -404,6 +410,13 @@ impl<T: Transport> DldContext<T> {
         result
     }
     pub async fn dispatch(&mut self, command: &DldCommand) -> Result<CommandResult, DldError> {
+        self.dispatch_with_progress(command, &mut |_, _| {}).await
+    }
+    pub async fn dispatch_with_progress(
+        &mut self,
+        command: &DldCommand,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<CommandResult, DldError> {
         self.check_cancelled()?;
         command.validate()?;
         match command {
@@ -468,7 +481,7 @@ impl<T: Transport> DldContext<T> {
             }
             DldCommand::PreparedImage(image) => {
                 self.select_chip(image.chip, image.security).await?;
-                self.burn_prepared(image).await?;
+                self.burn_prepared_with_progress(image, progress).await?;
             }
             DldCommand::LegacyImage(_) | DldCommand::ImageMagic { .. } => {
                 return Err(DldError::Protocol(
@@ -484,12 +497,12 @@ impl<T: Transport> DldContext<T> {
                 remap_both,
             } => {
                 self.select_chip(*chip, false).await?;
-                self.burn_options(*addr, data, *magic, *remap, *remap_both)
+                self.burn_options(*addr, data, *magic, *remap, *remap_both, progress)
                     .await?;
             }
             DldCommand::SecBurnBytes { addr, data, chip } => {
                 self.select_chip(*chip, true).await?;
-                self.sec_reg_burn(*addr, data).await?;
+                self.burn_stream(*addr, data, true, progress).await?;
             }
             DldCommand::Burn { .. } | DldCommand::SecBurn { .. } => {
                 return Err(DldError::Protocol(
@@ -580,6 +593,15 @@ impl<T: Transport> DldContext<T> {
         commands: &[DldCommand],
         programmer: &ProgrammerBin,
     ) -> Result<Vec<CommandResult>, DldError> {
+        self.main_loop_with_progress(commands, programmer, &mut |_, _, _, _, _| {})
+            .await
+    }
+    pub async fn main_loop_with_progress(
+        &mut self,
+        commands: &[DldCommand],
+        programmer: &ProgrammerBin,
+        progress: &mut dyn FnMut(usize, usize, u32, usize, usize),
+    ) -> Result<Vec<CommandResult>, DldError> {
         self.check_cancelled()?;
         let commands = DldCommand::resolve_files(commands)?;
         if self.pgm_rate == 0 || !matches!(self.sector_size, 4096 | 16384 | 32768 | 65536 | 131072)
@@ -610,8 +632,23 @@ impl<T: Transport> DldContext<T> {
             self.sys_cmd_set_dld_rate(self.pgm_rate).await?;
         }
         let mut results = Vec::with_capacity(commands.len());
-        for command in &commands {
-            results.push(self.dispatch(command).await?);
+        let total_ops = commands.len();
+        for (idx, command) in commands.iter().enumerate() {
+            let burn_addr = match command {
+                DldCommand::PreparedImage(img) => Some(img.addr),
+                DldCommand::BurnBytes { addr, .. } | DldCommand::SecBurnBytes { addr, .. } => {
+                    Some(*addr)
+                }
+                _ => None,
+            };
+            results.push(
+                self.dispatch_with_progress(command, &mut |done, total| {
+                    if let Some(addr) = burn_addr {
+                        progress(idx + 1, total_ops, addr, done, total);
+                    }
+                })
+                .await?,
+            );
         }
         if self.do_flash_boot {
             self.sys_cmd_flash_boot().await?;

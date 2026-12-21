@@ -77,6 +77,7 @@ pub struct DldContext<T: Transport> {
     pub active_baud: u32,
     pub serial_mode: crate::SerialMode,
     pub sector_size: u32,
+    pub auto_sector_size: bool,
     pub sync_retries: u32,
     pub timeout_ms: u32,
     pub secure_boot: bool,
@@ -102,6 +103,7 @@ impl<T: Transport> DldContext<T> {
             active_baud: 921600,
             serial_mode: crate::SerialMode::Uart,
             sector_size: 4096,
+            auto_sector_size: false,
             sync_retries: 3,
             timeout_ms: DEFAULT_TIMEOUT_MS,
             secure_boot: false,
@@ -331,6 +333,14 @@ impl<T: Transport> DldContext<T> {
         }
         self.programmer_version = u16::from_le_bytes(sync.payload[..2].try_into().unwrap());
         let supported = u32::from_le_bytes(sync.payload[2..6].try_into().unwrap());
+        if self.auto_sector_size && (supported & self.sector_size == 0) {
+            for candidate in [32_768, 65_536, 16_384, 4_096, 131_072] {
+                if supported & candidate != 0 {
+                    self.sector_size = candidate;
+                    break;
+                }
+            }
+        }
         if supported & self.sector_size == 0 {
             return Err(DldError::from_err_code(ErrCode::SectorSize as u8));
         }

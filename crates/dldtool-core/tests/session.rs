@@ -679,6 +679,15 @@ async fn handshake_and_bounded_retries() {
         Err(DldError::Timeout(_))
     ));
     assert_eq!(ctx.transport.flushes, 2);
+
+    // When auto_sector_size is enabled and 4KiB is not in the programmer mask,
+    // programmer_sync automatically selects 32KiB (0x8000).
+    let mut auto_io = Script::default();
+    auto_io.reply(0x60, 0, &[5, 1, 0, 0x80, 0, 0]);
+    let mut auto_ctx = DldContext::new(auto_io);
+    auto_ctx.auto_sector_size = true;
+    auto_ctx.programmer_sync().await.unwrap();
+    assert_eq!(auto_ctx.sector_size, 32_768);
 }
 
 #[test]

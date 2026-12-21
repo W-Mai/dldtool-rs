@@ -81,13 +81,34 @@ async fn main() -> Result<()> {
     };
     ctx.pgm_rate = job.options.pgm_rate.or(job.options.baud).unwrap_or(921600);
     ctx.serial_mode = job.options.serial_mode();
+    ctx.auto_sector_size = job.options.sector_size_kib.is_none();
     ctx.sector_size = job.options.sector_size_kib.unwrap_or(4) * 1024;
     ctx.open(&job.endpoint.port, job.options.baud.unwrap_or(921600))
         .await?;
     tracing::info!(port=%job.endpoint.port, operations=commands.len(), "connected");
     let cancel = ctx.cancellation_token();
+    let mut last_bucket = None;
+    let mut progress = |op_idx: usize, op_total: usize, addr: u32, done: usize, total: usize| {
+        let pct = if total == 0 {
+            100
+        } else {
+            (done * 100) / total
+        };
+        let bucket = (op_idx, if done == total { 101 } else { pct / 10 });
+        if done == 0 || done == total || last_bucket != Some(bucket) {
+            last_bucket = Some(bucket);
+            tracing::info!(
+                step = %format!("{op_idx}/{op_total}"),
+                addr = %format!("0x{addr:08X}"),
+                done,
+                total,
+                progress = %format!("{pct}%"),
+                "burning"
+            );
+        }
+    };
     let result = tokio::select! {
-        result = ctx.main_loop(&commands, &programmer) => result,
+        result = ctx.main_loop_with_progress(&commands, &programmer, &mut progress) => result,
         signal = tokio::signal::ctrl_c() => { cancel.cancel(); match signal { Ok(()) => Err(DldError::Cancelled), Err(e) => Err(e.into()) } },
     };
     let closed = ctx.close().await;
