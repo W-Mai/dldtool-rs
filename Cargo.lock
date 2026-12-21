@@ -168,7 +168,6 @@ dependencies = [
  "async-trait",
  "dldtool-core",
  "js-sys",
- "libc",
  "serialport",
  "thiserror",
  "tokio",

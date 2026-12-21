@@ -93,7 +93,7 @@ fn unsupported_write_address_is_explicit_and_verbose_alias_is_effective() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("serial options"));
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 mod pty {
     use dldtool_core::{BOOT_MAGIC_NUMBER, Packet, ProgrammerBin, crc32};
     use std::{

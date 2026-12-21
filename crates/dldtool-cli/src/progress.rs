@@ -169,11 +169,7 @@ impl BurnProgressReporter {
                 self.line_open = true;
             }
         } else {
-            let pct = if total == 0 {
-                100
-            } else {
-                (done * 100) / total
-            };
+            let pct = (done * 100).checked_div(total).unwrap_or(100);
             let bucket = (op_idx, if done == total { 101 } else { pct / 10 });
             if done == 0 || done == total || self.last_bucket != Some(bucket) {
                 self.last_bucket = Some(bucket);

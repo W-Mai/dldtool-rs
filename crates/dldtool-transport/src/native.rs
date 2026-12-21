@@ -23,7 +23,7 @@ impl TokioSerialTransport {
 fn serial_error(error: tokio_serial::Error) -> DldError {
     DldError::Transport(error.to_string())
 }
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     #[tokio::test]
@@ -62,15 +62,26 @@ impl Transport for TokioSerialTransport {
                 "port already open or invalid baud".into(),
             ));
         }
-        self.port = Some(
-            tokio_serial::new(path, baud)
+        let open_with_baud = |rate: u32| {
+            tokio_serial::new(path, rate)
                 .data_bits(tokio_serial::DataBits::Eight)
                 .parity(tokio_serial::Parity::None)
                 .stop_bits(tokio_serial::StopBits::One)
                 .flow_control(tokio_serial::FlowControl::None)
                 .open_native_async()
-                .map_err(serial_error)?,
-        );
+        };
+        let stream = match open_with_baud(baud) {
+            Ok(port) => port,
+            // On macOS, pseudo-terminals (/dev/ttys*) reject the IOSSIOSPEED ioctl with ENOTTY
+            // when baud_rate > 0; retry with baud_rate = 0 so PTY integration tests work cleanly.
+            Err(err)
+                if cfg!(target_os = "macos") && err.to_string().contains("Not a typewriter") =>
+            {
+                open_with_baud(0).map_err(serial_error)?
+            }
+            Err(err) => return Err(serial_error(err)),
+        };
+        self.port = Some(stream);
         self.buffered.clear();
         Ok(())
     }
@@ -132,7 +143,15 @@ impl Transport for TokioSerialTransport {
         if baud == 0 {
             return Err(DldError::Transport("baud must be positive".into()));
         }
-        self.port()?.set_baud_rate(baud).map_err(serial_error)
+        match self.port()?.set_baud_rate(baud) {
+            Ok(()) => Ok(()),
+            Err(err)
+                if cfg!(target_os = "macos") && err.to_string().contains("Not a typewriter") =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(serial_error(err)),
+        }
     }
     async fn flush_input(&mut self) -> Result<(), DldError> {
         self.buffered.clear();

@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 use dldtool_core::{Packet, ProgrammerBin};
 use std::{
     os::unix::fs::OpenOptionsExt,
