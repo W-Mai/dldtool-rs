@@ -153,6 +153,70 @@ fn chip_scope_and_task_option_precedence() {
 }
 
 #[test]
+fn multi_stage_burn_run_and_task_compile_to_identical_stages() {
+    let chained_burn = compile(&[
+        "burn",
+        "/dev/ttyACM0",
+        "nor_pgm.bin",
+        "--image",
+        "0x30100000:tee.bin,dual-chip=1",
+        "--image",
+        "0x30200000:ap.bin",
+        "burn",
+        "/dev/ttyACM0",
+        "emmc_pgm.bin",
+        "--image",
+        "2795557:cp.bin",
+    ])
+    .unwrap();
+    let flag_burn = compile(&[
+        "burn",
+        "/dev/ttyACM0",
+        "nor_pgm.bin",
+        "--image",
+        "0x30100000:tee.bin,dual-chip=1",
+        "--image",
+        "0x30200000:ap.bin",
+        "--programmer",
+        "emmc_pgm.bin",
+        "--image",
+        "2795557:cp.bin",
+    ])
+    .unwrap();
+    let staged_run = compile(&[
+        "run",
+        "/dev/ttyACM0",
+        "nor_pgm.bin",
+        "--burn",
+        "0x30100000:tee.bin,dual-chip=1",
+        "--burn",
+        "0x30200000:ap.bin",
+        "--programmer",
+        "emmc_pgm.bin",
+        "--burn",
+        "2795557:cp.bin",
+    ])
+    .unwrap();
+    assert_eq!(chained_burn.stages.len(), 2);
+    assert_eq!(chained_burn.stages, flag_burn.stages);
+    assert_eq!(chained_burn.stages, staged_run.stages);
+    assert_eq!(chained_burn.stages[0].programmer, Path::new("nor_pgm.bin"));
+    assert_eq!(chained_burn.stages[1].programmer, Path::new("emmc_pgm.bin"));
+    assert_eq!(chained_burn.stages[0].commands.len(), 3);
+    assert_eq!(chained_burn.stages[1].commands.len(), 1);
+
+    let toml_ops = "[device]\nprogrammer='nor_pgm.bin'\npgm_rate=3000000\nsector_size_kib=64\n[[task]]\nname='all'\n[[task.ops]]\nkind='burn'\naddr=0x30100000\nfile='tee.bin'\ndual_chip=1\n[[task.ops]]\nkind='burn'\naddr=0x30200000\nfile='ap.bin'\n[[task.ops]]\nkind='programmer'\nfile='emmc_pgm.bin'\nsector_size_kib=32\n[[task.ops]]\nkind='burn'\naddr=2795557\nfile='cp.bin'\n";
+    let (stages_from_ops, _) = task::parse_stages(toml_ops, "all", Path::new("")).unwrap();
+    let toml_stages = "[device]\nprogrammer='nor_pgm.bin'\npgm_rate=3000000\nsector_size_kib=64\n[[task]]\nname='all'\n[[task.stages]]\nprogrammer='nor_pgm.bin'\n[[task.stages.ops]]\nkind='burn'\naddr=0x30100000\nfile='tee.bin'\ndual_chip=1\n[[task.stages.ops]]\nkind='burn'\naddr=0x30200000\nfile='ap.bin'\n[[task.stages]]\nprogrammer='emmc_pgm.bin'\nsector_size_kib=32\n[[task.stages.ops]]\nkind='burn'\naddr=2795557\nfile='cp.bin'\n";
+    let (stages_from_table, _) = task::parse_stages(toml_stages, "all", Path::new("")).unwrap();
+    assert_eq!(stages_from_ops, stages_from_table);
+    assert_eq!(stages_from_ops[0].commands, chained_burn.stages[0].commands);
+    assert_eq!(stages_from_ops[1].commands, chained_burn.stages[1].commands);
+    assert_eq!(stages_from_ops[0].sector_size_kib, None);
+    assert_eq!(stages_from_ops[1].sector_size_kib, Some(32));
+}
+
+#[test]
 fn malformed_numbers_options_and_overflows_fail() {
     for bad in ["nope", "-1", "0x", "4294967296"] {
         assert!(number(bad).is_err());

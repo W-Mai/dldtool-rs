@@ -14,6 +14,13 @@ cargo run -p dldtool-cli -- run /dev/ttyUSB0 programmer.bin \
 cargo run -p dldtool-cli -- --dry-run task /dev/ttyUSB0 flash --file examples/tasks.toml
 cargo run -p dldtool-cli -- --dry-run legacy 1 /dev/ttyUSB0 programmer.bin \
   --addr 0x10040000 firmware.bin
+cargo run -p dldtool-cli -- --dry-run burn /dev/ttyACM0 nor_programmer.bin \
+  --image 0x30100000:tee.bin,dual-chip=1 \
+  --image 0x30200000:ap.bin \
+  --image 0x28000000:sensor.bin,dual-chip=0 \
+  burn /dev/ttyACM0 emmc_programmer.bin \
+  --image 2795557:cp_image.bin \
+  --image 2816037:audio_image.bin
 ```
 
 The declarative commands are `burn`, `erase-sector`, `erase-chip`, `flash-info`, `sector-info`, `sec-burn`, `sec-erase`, `sec-read`, `bulk-read`, `bootmode`, `flash-boot`, `ramrun`, `efuse-read`, and `efuse-write`. `run` preserves mixed operation order; `task` loads named TOML operations; `legacy` provides a conservative migration syntax. All compile to `Vec<DldCommand>`.

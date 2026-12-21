@@ -1,6 +1,7 @@
-use crate::cli::Options;
+use crate::cli::{Options, StagePlan};
 use anyhow::{Context, Result, bail, ensure};
 use dldtool_core::{ChipTarget, DldCommand as C, DualChipMode};
+use std::path::{Path, PathBuf};
 
 pub fn number(s: &str) -> Result<u32> {
     let s = s.trim();
@@ -193,7 +194,24 @@ pub fn operation_queue(
     legacy: Option<u8>,
     options: &mut Options,
 ) -> Result<Vec<C>> {
+    let stages = staged_operation_queue(Path::new(""), args, legacy, options)?;
+    ensure!(
+        stages.len() == 1,
+        "use Job::stages or staged_operation_queue when multiple programmers are specified"
+    );
+    Ok(stages.into_iter().next().unwrap().commands)
+}
+pub fn staged_operation_queue(
+    initial_programmer: &Path,
+    args: &[String],
+    legacy: Option<u8>,
+    options: &mut Options,
+) -> Result<Vec<StagePlan>> {
     // The mode sets the initial policy; explicit finalizers later in the queue override it.
+    let mut stages: Vec<StagePlan> = Vec::new();
+    let mut current_programmer = initial_programmer.to_path_buf();
+    let mut current_rate = None;
+    let mut current_sec = None;
     let mut out = if legacy == Some(6) {
         vec![C::Ramrun]
     } else {
@@ -214,6 +232,26 @@ pub fn operation_queue(
             Ok(v)
         };
         match flag {
+            "--programmer" | "--pgm" => {
+                ensure!(
+                    addr.is_none() && sec_addr.is_none() && magic.is_none() && remap.is_none(),
+                    "unconsumed image modifier before --programmer"
+                );
+                let next_pgm: PathBuf = value()?.into();
+                ensure!(!next_pgm.as_os_str().is_empty(), "programmer path is empty");
+                ensure!(
+                    !out.is_empty(),
+                    "--programmer requires at least one operation in the preceding stage"
+                );
+                stages.push(StagePlan {
+                    programmer: current_programmer,
+                    commands: std::mem::take(&mut out),
+                    pgm_rate: current_rate.take(),
+                    sector_size_kib: current_sec.take(),
+                });
+                current_programmer = next_pgm;
+                chip = None;
+            }
             "-m" | "--sec-magic" if legacy.is_some() => {
                 let argument = value()?;
                 let (addr, value) = if argument.contains('/') {
@@ -430,8 +468,25 @@ pub fn operation_queue(
             "--force-usb" => options.force_usb = true,
             "--waddr" => options.waddr = true,
             "--baud" | "-b" => options.baud = Some(number(value()?)?),
-            "--pgm-rate" => options.pgm_rate = Some(number(value()?)?),
-            "--sector-size-kib" => options.sector_size_kib = Some(number(value()?)?),
+            "--pgm-rate" => {
+                let rate = number(value()?)?;
+                ensure!(rate > 0, "baud rate must be positive");
+                current_rate = Some(rate);
+                if stages.is_empty() {
+                    options.pgm_rate = Some(rate);
+                }
+            }
+            "--sector-size-kib" => {
+                let sec = number(value()?)?;
+                ensure!(
+                    matches!(sec, 4 | 16 | 32 | 64 | 128),
+                    "sector size must be 4,16,32,64 or 128 KiB"
+                );
+                current_sec = Some(sec);
+                if stages.is_empty() {
+                    options.sector_size_kib = Some(sec);
+                }
+            }
             "--retry" => options.retry = Some(number(value()?)?),
             "--no-retry" => options.no_retry = true,
             "--no-sync" => options.no_sync = true,
@@ -477,19 +532,31 @@ pub fn operation_queue(
         addr.is_none() && sec_addr.is_none() && magic.is_none() && remap.is_none(),
         "unconsumed image modifier"
     );
-    for command in &mut out {
-        if let C::LegacyImage(image) = command {
-            image.default_magic = if image.security {
-                !no_sec_default_magic
-            } else {
-                !no_default_magic
-            };
-        }
-    }
-    if out.is_empty() && legacy == Some(3) {
+    if out.is_empty() && stages.is_empty() && legacy == Some(3) {
         out.push(C::EraseTarget {
             target: chip.map(ChipTarget::Index).unwrap_or(ChipTarget::All),
         });
     }
-    Ok(out)
+    ensure!(
+        !out.is_empty() || stages.is_empty(),
+        "trailing --programmer stage has no operations"
+    );
+    stages.push(StagePlan {
+        programmer: current_programmer,
+        commands: out,
+        pgm_rate: current_rate,
+        sector_size_kib: current_sec,
+    });
+    for stage in &mut stages {
+        for command in &mut stage.commands {
+            if let C::LegacyImage(image) = command {
+                image.default_magic = if image.security {
+                    !no_sec_default_magic
+                } else {
+                    !no_default_magic
+                };
+            }
+        }
+    }
+    Ok(stages)
 }

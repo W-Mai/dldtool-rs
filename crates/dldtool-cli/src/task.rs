@@ -1,3 +1,4 @@
+use crate::cli::StagePlan;
 use crate::queue::{number, parse_chip_target, validate};
 use anyhow::{Context, Result, ensure};
 use dldtool_core::{ChipTarget, DldCommand as C, DualChipMode};
@@ -41,11 +42,32 @@ struct TaskFile {
 #[serde(deny_unknown_fields)]
 struct Task {
     name: String,
+    programmer: Option<PathBuf>,
+    #[serde(default)]
+    ops: Vec<Operation>,
+    #[serde(default)]
+    stages: Vec<TaskStage>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskStage {
+    programmer: PathBuf,
+    #[serde(alias = "pgm-rate")]
+    pgm_rate: Option<u32>,
+    #[serde(alias = "sector-size-kib")]
+    sector_size_kib: Option<u32>,
     ops: Vec<Operation>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum Operation {
+    Programmer {
+        file: PathBuf,
+        #[serde(alias = "pgm-rate")]
+        pgm_rate: Option<u32>,
+        #[serde(alias = "sector-size-kib")]
+        sector_size_kib: Option<u32>,
+    },
     Burn {
         addr: Word,
         file: PathBuf,
@@ -158,6 +180,9 @@ enum Operation {
 impl Operation {
     fn compile(self, base: &Path) -> Result<Vec<C>> {
         Ok(match self {
+            Self::Programmer { .. } => {
+                anyhow::bail!("programmer switch must be handled at stage level")
+            }
             Self::Burn {
                 addr,
                 file,
@@ -292,7 +317,18 @@ impl Operation {
         })
     }
 }
-pub fn parse(text: &str, name: &str, base: &Path) -> Result<(PathBuf, Vec<C>, Device)> {
+pub type StageCommands = Vec<StagePlan>;
+
+fn validate_stage_overrides(pgm_rate: Option<u32>, sector_size_kib: Option<u32>) -> Result<()> {
+    ensure!(pgm_rate.unwrap_or(921600) > 0, "baud rate must be positive");
+    ensure!(
+        matches!(sector_size_kib.unwrap_or(4), 4 | 16 | 32 | 64 | 128),
+        "sector size must be 4,16,32,64 or 128 KiB"
+    );
+    Ok(())
+}
+
+pub fn parse_stages(text: &str, name: &str, base: &Path) -> Result<(StageCommands, Device)> {
     let file: TaskFile = toml::from_str(text)?;
     let mut names = HashSet::new();
     for task in &file.task {
@@ -307,15 +343,100 @@ pub fn parse(text: &str, name: &str, base: &Path) -> Result<(PathBuf, Vec<C>, De
         .into_iter()
         .find(|task| task.name == name)
         .context("task not found")?;
-    ensure!(!selected.ops.is_empty(), "task has no operations");
-    let mut commands = Vec::with_capacity(selected.ops.len());
-    for op in selected.ops {
-        commands.extend(op.compile(base)?);
+    ensure!(
+        !(selected.ops.is_empty() && selected.stages.is_empty()),
+        "task has no operations"
+    );
+    ensure!(
+        selected.ops.is_empty() || selected.stages.is_empty(),
+        "task cannot mix top-level ops with stages"
+    );
+    let mut stages = Vec::new();
+    if !selected.stages.is_empty() {
+        for stage in selected.stages {
+            ensure!(!stage.ops.is_empty(), "task stage has no operations");
+            validate_stage_overrides(stage.pgm_rate, stage.sector_size_kib)?;
+            let mut cmds = Vec::with_capacity(stage.ops.len());
+            for op in stage.ops {
+                ensure!(
+                    !matches!(op, Operation::Programmer { .. }),
+                    "nested programmer switch inside [[task.stages]] is not allowed"
+                );
+                cmds.extend(op.compile(base)?);
+            }
+            for command in &cmds {
+                validate(command)?;
+            }
+            stages.push(StagePlan {
+                programmer: base.join(stage.programmer),
+                commands: cmds,
+                pgm_rate: stage.pgm_rate,
+                sector_size_kib: stage.sector_size_kib,
+            });
+        }
+    } else {
+        let mut current_pgm = base.join(
+            selected
+                .programmer
+                .as_ref()
+                .unwrap_or(&file.device.programmer),
+        );
+        let mut current_rate = None;
+        let mut current_sec = None;
+        let mut cmds = Vec::with_capacity(selected.ops.len());
+        for op in selected.ops {
+            if let Operation::Programmer {
+                file: next_pgm,
+                pgm_rate,
+                sector_size_kib,
+            } = op
+            {
+                ensure!(
+                    !cmds.is_empty(),
+                    "programmer operation requires preceding commands in the current stage"
+                );
+                validate_stage_overrides(pgm_rate, sector_size_kib)?;
+                for command in &cmds {
+                    validate(command)?;
+                }
+                stages.push(StagePlan {
+                    programmer: current_pgm,
+                    commands: std::mem::take(&mut cmds),
+                    pgm_rate: current_rate,
+                    sector_size_kib: current_sec,
+                });
+                current_pgm = base.join(next_pgm);
+                current_rate = pgm_rate;
+                current_sec = sector_size_kib;
+            } else {
+                cmds.extend(op.compile(base)?);
+            }
+        }
+        ensure!(
+            !cmds.is_empty(),
+            "trailing programmer stage has no operations"
+        );
+        for command in &cmds {
+            validate(command)?;
+        }
+        stages.push(StagePlan {
+            programmer: current_pgm,
+            commands: cmds,
+            pgm_rate: current_rate,
+            sector_size_kib: current_sec,
+        });
     }
-    for command in &commands {
-        validate(command)?;
-    }
-    Ok((base.join(&file.device.programmer), commands, file.device))
+    Ok((stages, file.device))
+}
+pub fn load_stages(path: &Path, name: &str) -> Result<(StageCommands, Device)> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("read task file {}", path.display()))?;
+    parse_stages(&text, name, path.parent().unwrap_or_else(|| Path::new(".")))
+}
+pub fn parse(text: &str, name: &str, base: &Path) -> Result<(PathBuf, Vec<C>, Device)> {
+    let (mut stages, device) = parse_stages(text, name, base)?;
+    let stage = stages.remove(0);
+    Ok((stage.programmer, stage.commands, device))
 }
 pub fn load(path: &Path, name: &str) -> Result<(PathBuf, Vec<C>, Device)> {
     let text = std::fs::read_to_string(path)

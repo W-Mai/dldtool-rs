@@ -1,8 +1,8 @@
-use crate::queue::{image_with_dual, number, operation_queue, pair, parse_chip_target};
-use anyhow::{Result, bail, ensure};
+use crate::queue::{image_with_dual, number, pair, parse_chip_target, staged_operation_queue};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use dldtool_core::{ChipTarget, DldCommand};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser, Debug)]
 #[command(name = "bes-dldtool", version, about = "BES serial download tool")]
@@ -103,8 +103,8 @@ pub struct Endpoint {
 pub struct Images {
     #[command(flatten)]
     pub endpoint: Endpoint,
-    #[arg(long = "image", required = true)]
-    pub images: Vec<String>,
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+    pub args: Vec<String>,
 }
 #[derive(Args, Debug)]
 pub struct Ranges {
@@ -204,37 +204,167 @@ pub enum Command {
         file: PathBuf,
     },
 }
+#[derive(Debug, Clone, PartialEq)]
+pub struct StagePlan {
+    pub programmer: PathBuf,
+    pub commands: Vec<DldCommand>,
+    pub pgm_rate: Option<u32>,
+    pub sector_size_kib: Option<u32>,
+}
 #[derive(Debug)]
 pub struct Job {
     pub endpoint: Endpoint,
     pub commands: Vec<DldCommand>,
+    pub stages: Vec<StagePlan>,
     pub options: Options,
+}
+fn parse_burn_stages(
+    initial_programmer: &Path,
+    args: &[String],
+    security: bool,
+) -> Result<Vec<StagePlan>> {
+    let mut stages = Vec::new();
+    let mut current_pgm = initial_programmer.to_path_buf();
+    let mut current_rate = None;
+    let mut current_sec = None;
+    let mut commands = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let token = args[i].as_str();
+        i += 1;
+        match token {
+            "--image" => {
+                let spec = args.get(i).context("missing value for --image")?;
+                i += 1;
+                let (dual, cmd) = image_with_dual(spec, security)?;
+                if let Some((target, mode)) = dual {
+                    commands.push(DldCommand::ConfigureDualChip { target, mode });
+                }
+                commands.push(cmd);
+            }
+            "--pgm-rate" => {
+                let val = args.get(i).context("missing value for --pgm-rate")?;
+                i += 1;
+                let rate = number(val)?;
+                ensure!(rate > 0, "baud rate must be positive");
+                current_rate = Some(rate);
+            }
+            "--sector-size-kib" => {
+                let val = args.get(i).context("missing value for --sector-size-kib")?;
+                i += 1;
+                let sec = number(val)?;
+                ensure!(
+                    matches!(sec, 4 | 16 | 32 | 64 | 128),
+                    "sector size must be 4,16,32,64 or 128 KiB"
+                );
+                current_sec = Some(sec);
+            }
+            "--programmer" | "--pgm" => {
+                let next = args
+                    .get(i)
+                    .with_context(|| format!("missing value for {token}"))?;
+                i += 1;
+                let next_pgm = PathBuf::from(next);
+                ensure!(!next_pgm.as_os_str().is_empty(), "programmer path is empty");
+                ensure!(
+                    !commands.is_empty(),
+                    "{token} requires at least one --image in the preceding stage"
+                );
+                stages.push(StagePlan {
+                    programmer: current_pgm,
+                    commands: std::mem::take(&mut commands),
+                    pgm_rate: current_rate.take(),
+                    sector_size_kib: current_sec.take(),
+                });
+                current_pgm = next_pgm;
+            }
+            "burn" if !security => {
+                // Allow chaining a second `burn [PORT] <PROGRAMMER> --image ...` clause inline.
+                let first = args
+                    .get(i)
+                    .context("chained burn requires a programmer path")?;
+                let next_pgm = if let Some(second) = args.get(i + 1)
+                    && !second.starts_with('-')
+                {
+                    i += 2;
+                    PathBuf::from(second)
+                } else {
+                    i += 1;
+                    PathBuf::from(first)
+                };
+                ensure!(!next_pgm.as_os_str().is_empty(), "programmer path is empty");
+                ensure!(
+                    !commands.is_empty(),
+                    "chained burn requires at least one --image in the preceding stage"
+                );
+                stages.push(StagePlan {
+                    programmer: current_pgm,
+                    commands: std::mem::take(&mut commands),
+                    pgm_rate: current_rate.take(),
+                    sector_size_kib: current_sec.take(),
+                });
+                current_pgm = next_pgm;
+            }
+            "sec-burn" if security => {
+                let first = args
+                    .get(i)
+                    .context("chained sec-burn requires a programmer path")?;
+                let next_pgm = if let Some(second) = args.get(i + 1)
+                    && !second.starts_with('-')
+                {
+                    i += 2;
+                    PathBuf::from(second)
+                } else {
+                    i += 1;
+                    PathBuf::from(first)
+                };
+                ensure!(!next_pgm.as_os_str().is_empty(), "programmer path is empty");
+                ensure!(
+                    !commands.is_empty(),
+                    "chained sec-burn requires at least one --image in the preceding stage"
+                );
+                stages.push(StagePlan {
+                    programmer: current_pgm,
+                    commands: std::mem::take(&mut commands),
+                    pgm_rate: current_rate.take(),
+                    sector_size_kib: current_sec.take(),
+                });
+                current_pgm = next_pgm;
+            }
+            other => bail!("unexpected argument in burn command: {other}"),
+        }
+    }
+    ensure!(
+        !commands.is_empty(),
+        "trailing programmer stage has no --image operations"
+    );
+    stages.push(StagePlan {
+        programmer: current_pgm,
+        commands,
+        pgm_rate: current_rate,
+        sector_size_kib: current_sec,
+    });
+    Ok(stages)
+}
+fn single_stage(programmer: PathBuf, commands: Vec<DldCommand>) -> Vec<StagePlan> {
+    vec![StagePlan {
+        programmer,
+        commands,
+        pgm_rate: None,
+        sector_size_kib: None,
+    }]
 }
 impl Cli {
     pub fn compile(self) -> Result<Job> {
         let mut options = self.options;
-        let (endpoint, commands) = match self.command {
+        let (port, stages): (String, Vec<StagePlan>) = match self.command {
             Command::Burn(args) => {
-                let mut commands = Vec::with_capacity(args.images.len());
-                for s in &args.images {
-                    let (dual, cmd) = image_with_dual(s, false)?;
-                    if let Some((target, mode)) = dual {
-                        commands.push(DldCommand::ConfigureDualChip { target, mode });
-                    }
-                    commands.push(cmd);
-                }
-                (args.endpoint, commands)
+                let stages = parse_burn_stages(&args.endpoint.programmer, &args.args, false)?;
+                (args.endpoint.port, stages)
             }
             Command::SecBurn(args) => {
-                let mut commands = Vec::with_capacity(args.images.len());
-                for s in &args.images {
-                    let (dual, cmd) = image_with_dual(s, true)?;
-                    if let Some((target, mode)) = dual {
-                        commands.push(DldCommand::ConfigureDualChip { target, mode });
-                    }
-                    commands.push(cmd);
-                }
-                (args.endpoint, commands)
+                let stages = parse_burn_stages(&args.endpoint.programmer, &args.args, true)?;
+                (args.endpoint.port, stages)
             }
             Command::EraseSector(args) => {
                 let commands = args
@@ -249,7 +379,10 @@ impl Cli {
                         })
                     })
                     .collect::<Result<_>>()?;
-                (args.endpoint, commands)
+                (
+                    args.endpoint.port,
+                    single_stage(args.endpoint.programmer, commands),
+                )
             }
             Command::SecErase(args) => {
                 let commands = args
@@ -264,7 +397,10 @@ impl Cli {
                         })
                     })
                     .collect::<Result<_>>()?;
-                (args.endpoint, commands)
+                (
+                    args.endpoint.port,
+                    single_stage(args.endpoint.programmer, commands),
+                )
             }
             Command::SecRead(args) => {
                 let commands = args
@@ -283,7 +419,10 @@ impl Cli {
                         })
                     })
                     .collect::<Result<_>>()?;
-                (args.endpoint, commands)
+                (
+                    args.endpoint.port,
+                    single_stage(args.endpoint.programmer, commands),
+                )
             }
             Command::BulkRead { endpoint, ranges } => {
                 let commands = ranges
@@ -293,51 +432,64 @@ impl Cli {
                         Ok(DldCommand::BulkRead { addr, len })
                     })
                     .collect::<Result<_>>()?;
-                (endpoint, commands)
+                (endpoint.port, single_stage(endpoint.programmer, commands))
             }
-            Command::EraseChip { endpoint, chip } => {
-                (endpoint, vec![DldCommand::EraseChip { chip }])
-            }
+            Command::EraseChip { endpoint, chip } => (
+                endpoint.port,
+                single_stage(endpoint.programmer, vec![DldCommand::EraseChip { chip }]),
+            ),
             Command::FlashInfo {
                 endpoint,
                 chip,
                 addr,
             } => (
-                endpoint,
-                vec![DldCommand::FlashInfo {
-                    target: parse_chip_target(chip, addr, false, ChipTarget::All, true)?,
-                }],
+                endpoint.port,
+                single_stage(
+                    endpoint.programmer,
+                    vec![DldCommand::FlashInfo {
+                        target: parse_chip_target(chip, addr, false, ChipTarget::All, true)?,
+                    }],
+                ),
             ),
             Command::SectorInfo { endpoint, addrs } => (
-                endpoint,
-                addrs
-                    .iter()
-                    .map(|s| Ok(DldCommand::SectorInfo { addr: number(s)? }))
-                    .collect::<Result<_>>()?,
+                endpoint.port,
+                single_stage(
+                    endpoint.programmer,
+                    addrs
+                        .iter()
+                        .map(|s| Ok(DldCommand::SectorInfo { addr: number(s)? }))
+                        .collect::<Result<_>>()?,
+                ),
             ),
             Command::EfuseRead { endpoint, pages } => (
-                endpoint,
-                pages
-                    .iter()
-                    .map(|s| {
-                        Ok(DldCommand::EfuseRead {
-                            page: number(s)?.try_into()?,
+                endpoint.port,
+                single_stage(
+                    endpoint.programmer,
+                    pages
+                        .iter()
+                        .map(|s| {
+                            Ok(DldCommand::EfuseRead {
+                                page: number(s)?.try_into()?,
+                            })
                         })
-                    })
-                    .collect::<Result<_>>()?,
+                        .collect::<Result<_>>()?,
+                ),
             ),
             Command::EfuseWrite { endpoint, writes } => (
-                endpoint,
-                writes
-                    .iter()
-                    .map(|s| {
-                        let (p, v) = pair(s)?;
-                        Ok(DldCommand::EfuseWrite {
-                            page: p.try_into()?,
-                            value: v.try_into()?,
+                endpoint.port,
+                single_stage(
+                    endpoint.programmer,
+                    writes
+                        .iter()
+                        .map(|s| {
+                            let (p, v) = pair(s)?;
+                            Ok(DldCommand::EfuseWrite {
+                                page: p.try_into()?,
+                                value: v.try_into()?,
+                            })
                         })
-                    })
-                    .collect::<Result<_>>()?,
+                        .collect::<Result<_>>()?,
+                ),
             ),
             Command::Bootmode {
                 endpoint,
@@ -355,9 +507,12 @@ impl Cli {
                 if get || commands.is_empty() {
                     commands.push(DldCommand::GetBootMode);
                 }
-                (endpoint, commands)
+                (endpoint.port, single_stage(endpoint.programmer, commands))
             }
-            Command::FlashBoot { endpoint } => (endpoint, vec![DldCommand::FlashBoot]),
+            Command::FlashBoot { endpoint } => (
+                endpoint.port,
+                single_stage(endpoint.programmer, vec![DldCommand::FlashBoot]),
+            ),
             Command::Ramrun {
                 endpoint,
                 reads,
@@ -371,37 +526,63 @@ impl Cli {
                     let (addr, value) = pair(&s)?;
                     commands.push(DldCommand::Write32 { addr, value });
                 }
-                (endpoint, commands)
+                (endpoint.port, single_stage(endpoint.programmer, commands))
             }
-            Command::Run(args) => (
-                args.endpoint,
-                operation_queue(&args.operations, None, &mut options)?,
-            ),
+            Command::Run(args) => {
+                let stages = staged_operation_queue(
+                    &args.endpoint.programmer,
+                    &args.operations,
+                    None,
+                    &mut options,
+                )?;
+                (args.endpoint.port, stages)
+            }
             Command::Legacy { mode, queue } => {
                 ensure!((1..=8).contains(&mode), "legacy mode must be 1..8");
-                (
-                    queue.endpoint,
-                    operation_queue(&queue.operations, Some(mode), &mut options)?,
-                )
+                let stages = staged_operation_queue(
+                    &queue.endpoint.programmer,
+                    &queue.operations,
+                    Some(mode),
+                    &mut options,
+                )?;
+                (queue.endpoint.port, stages)
             }
             Command::Task { port, name, file } => {
-                let (programmer, commands, device) = crate::task::load(&file, &name)?;
+                let (stages, device) = crate::task::load_stages(&file, &name)?;
                 options.baud = options.baud.or(device.baud);
                 options.pgm_rate = options.pgm_rate.or(device.pgm_rate);
                 options.sector_size_kib = options.sector_size_kib.or(device.sector_size_kib);
-                (Endpoint { port, programmer }, commands)
+                (port, stages)
             }
         };
         options.validate()?;
-        if commands.is_empty() {
-            bail!("no operations requested");
+        ensure!(!stages.is_empty(), "no operations requested");
+        if stages.len() > 1 {
+            ensure!(
+                !options.no_sync,
+                "multi-stage execution requires ROM synchronization for every stage"
+            );
+            ensure!(
+                !options.flash_boot,
+                "multi-stage execution requires reboot between programmer stages; --flash-boot is unsupported"
+            );
         }
-        for c in &commands {
-            crate::queue::validate(c)?;
+        for stage in &stages {
+            if stage.commands.is_empty() {
+                bail!("no operations requested");
+            }
+            for c in &stage.commands {
+                crate::queue::validate(c)?;
+            }
         }
+        let first = &stages[0];
         Ok(Job {
-            endpoint,
-            commands,
+            endpoint: Endpoint {
+                port,
+                programmer: first.programmer.clone(),
+            },
+            commands: first.commands.clone(),
+            stages,
             options,
         })
     }
