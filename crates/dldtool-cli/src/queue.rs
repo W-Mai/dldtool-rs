@@ -58,18 +58,34 @@ pub fn parse_chip_target(
 }
 
 pub fn image(s: &str, security: bool) -> Result<C> {
-    let (addr, rest) = s
-        .split_once(':')
-        .context("expected ADDR:FILE[,chip=N][,magic=N][,remap=N][,remap-both]")?;
+    image_with_dual(s, security).map(|(dual, cmd)| {
+        debug_assert!(dual.is_none());
+        cmd
+    })
+}
+pub fn image_with_dual(s: &str, security: bool) -> Result<(Option<(ChipTarget, DualChipMode)>, C)> {
+    let (addr, rest) = s.split_once(':').context(
+        "expected ADDR:FILE[,chip=N][,dual-chip=0|1|2][,magic=N][,remap=N][,remap-both]",
+    )?;
     let addr = number(addr)?;
     let mut fields = rest.split(',');
     let file = fields.next().unwrap();
     ensure!(!file.is_empty(), "image path is empty");
-    let (mut chip, mut magic, mut remap, mut both) = (None, None, None, false);
+    let (mut chip, mut dual_mode, mut magic, mut remap, mut both) = (None, None, None, None, false);
     for field in fields {
         if let Some(v) = field.strip_prefix("chip=") {
             ensure!(chip.is_none(), "duplicate chip");
             chip = Some(number(v)?.try_into()?);
+        } else if let Some(v) = field
+            .strip_prefix("dual-chip=")
+            .or_else(|| field.strip_prefix("dual="))
+        {
+            ensure!(dual_mode.is_none(), "duplicate dual-chip");
+            let mode = number(v)?;
+            dual_mode = Some(
+                DualChipMode::from_u8(mode.try_into()?)
+                    .context("dual-chip mode must be 0,1 or 2")?,
+            );
         } else if let Some(v) = field.strip_prefix("magic=") {
             ensure!(magic.is_none(), "duplicate magic");
             magic = Some(number(v)?);
@@ -86,22 +102,28 @@ pub fn image(s: &str, security: bool) -> Result<C> {
         !security || (magic.is_none() && remap.is_none() && !both),
         "security images do not accept remap/magic options"
     );
-    Ok(if security {
+    let dual = dual_mode.map(|mode| {
+        let target = chip.map(ChipTarget::Index).unwrap_or(ChipTarget::Boot);
+        (target, mode)
+    });
+    let cmd_chip = if dual_mode.is_some() { None } else { chip };
+    let cmd = if security {
         C::SecBurn {
             addr,
             file: file.into(),
-            chip,
+            chip: cmd_chip,
         }
     } else {
         C::Burn {
             addr,
             file: file.into(),
-            chip,
+            chip: cmd_chip,
             magic,
             remap,
             remap_both: both,
         }
-    })
+    };
+    Ok((dual, cmd))
 }
 pub fn validate(c: &C) -> Result<()> {
     c.validate()?;
@@ -224,12 +246,20 @@ pub fn operation_queue(
             "--no-default-magic" if legacy.is_some() => no_default_magic = true,
             "--no-sec-default-magic" if legacy.is_some() => no_sec_default_magic = true,
             "--burn" | "--sec-burn" => {
-                let mut command = image(value()?, flag == "--sec-burn")?;
-                match &mut command {
-                    C::Burn { chip: selected, .. } | C::SecBurn { chip: selected, .. } => {
-                        *selected = selected.or(chip);
+                let (dual, mut command) = image_with_dual(value()?, flag == "--sec-burn")?;
+                if let Some((target, mode)) = dual {
+                    let target = match (target, chip) {
+                        (ChipTarget::Boot, Some(c)) => ChipTarget::Index(c),
+                        (other, _) => other,
+                    };
+                    out.push(C::ConfigureDualChip { target, mode });
+                } else {
+                    match &mut command {
+                        C::Burn { chip: selected, .. } | C::SecBurn { chip: selected, .. } => {
+                            *selected = selected.or(chip);
+                        }
+                        _ => unreachable!(),
                     }
-                    _ => unreachable!(),
                 }
                 out.push(command);
             }

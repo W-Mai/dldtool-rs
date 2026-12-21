@@ -9,6 +9,30 @@ fn compile(args: &[&str]) -> anyhow::Result<dldtool_cli::cli::Job> {
 fn declarative_run_legacy_and_task_burn_have_parity() {
     let a = compile(&["burn", "COM3", "pgm.bin", "--image", "0x1000:fw.bin"]).unwrap();
     let b = compile(&["run", "COM3", "pgm.bin", "--burn", "0x1000:fw.bin"]).unwrap();
+    let dual = compile(&[
+        "burn",
+        "COM3",
+        "pgm.bin",
+        "--image",
+        "0x30040000:bl2.bin,dual-chip=1,magic=0xBE57EC1C",
+        "--image",
+        "0x28000000:sensor.bin,dual-chip=0",
+    ])
+    .unwrap();
+    assert_eq!(
+        dual.commands[0],
+        C::ConfigureDualChip {
+            target: dldtool_core::ChipTarget::Boot,
+            mode: dldtool_core::DualChipMode::Flash,
+        }
+    );
+    assert_eq!(
+        dual.commands[2],
+        C::ConfigureDualChip {
+            target: dldtool_core::ChipTarget::Boot,
+            mode: dldtool_core::DualChipMode::Disabled,
+        }
+    );
     let c = compile(&[
         "legacy", "1", "COM3", "pgm.bin", "--addr", "0x1000", "fw.bin",
     ])

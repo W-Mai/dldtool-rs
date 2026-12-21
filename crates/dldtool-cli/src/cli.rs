@@ -1,4 +1,4 @@
-use crate::queue::{image, number, operation_queue, pair, parse_chip_target};
+use crate::queue::{image_with_dual, number, operation_queue, pair, parse_chip_target};
 use anyhow::{Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use dldtool_core::{ChipTarget, DldCommand};
@@ -214,20 +214,28 @@ impl Cli {
     pub fn compile(self) -> Result<Job> {
         let mut options = self.options;
         let (endpoint, commands) = match self.command {
-            Command::Burn(args) => (
-                args.endpoint,
-                args.images
-                    .iter()
-                    .map(|s| image(s, false))
-                    .collect::<Result<_>>()?,
-            ),
-            Command::SecBurn(args) => (
-                args.endpoint,
-                args.images
-                    .iter()
-                    .map(|s| image(s, true))
-                    .collect::<Result<_>>()?,
-            ),
+            Command::Burn(args) => {
+                let mut commands = Vec::with_capacity(args.images.len());
+                for s in &args.images {
+                    let (dual, cmd) = image_with_dual(s, false)?;
+                    if let Some((target, mode)) = dual {
+                        commands.push(DldCommand::ConfigureDualChip { target, mode });
+                    }
+                    commands.push(cmd);
+                }
+                (args.endpoint, commands)
+            }
+            Command::SecBurn(args) => {
+                let mut commands = Vec::with_capacity(args.images.len());
+                for s in &args.images {
+                    let (dual, cmd) = image_with_dual(s, true)?;
+                    if let Some((target, mode)) = dual {
+                        commands.push(DldCommand::ConfigureDualChip { target, mode });
+                    }
+                    commands.push(cmd);
+                }
+                (args.endpoint, commands)
+            }
             Command::EraseSector(args) => {
                 let commands = args
                     .ranges
