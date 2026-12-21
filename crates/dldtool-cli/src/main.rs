@@ -87,30 +87,20 @@ async fn main() -> Result<()> {
         .await?;
     tracing::info!(port=%job.endpoint.port, operations=commands.len(), "connected");
     let cancel = ctx.cancellation_token();
-    let mut last_bucket = None;
-    let mut progress = |op_idx: usize, op_total: usize, addr: u32, done: usize, total: usize| {
-        let pct = if total == 0 {
-            100
-        } else {
-            (done * 100) / total
-        };
-        let bucket = (op_idx, if done == total { 101 } else { pct / 10 });
-        if done == 0 || done == total || last_bucket != Some(bucket) {
-            last_bucket = Some(bucket);
-            tracing::info!(
-                step = %format!("{op_idx}/{op_total}"),
-                addr = %format!("0x{addr:08X}"),
-                done,
-                total,
-                progress = %format!("{pct}%"),
-                "burning"
-            );
+    let mut reporter = dldtool_cli::progress::BurnProgressReporter::new(&job.commands);
+    let result = {
+        let mut progress =
+            |op_idx: usize, op_total: usize, addr: u32, done: usize, total: usize| {
+                reporter.update(op_idx, op_total, addr, done, total);
+            };
+        tokio::select! {
+            result = ctx.main_loop_with_progress(&commands, &programmer, &mut progress) => result,
+            signal = tokio::signal::ctrl_c() => { cancel.cancel(); match signal { Ok(()) => Err(DldError::Cancelled), Err(e) => Err(e.into()) } },
         }
     };
-    let result = tokio::select! {
-        result = ctx.main_loop_with_progress(&commands, &programmer, &mut progress) => result,
-        signal = tokio::signal::ctrl_c() => { cancel.cancel(); match signal { Ok(()) => Err(DldError::Cancelled), Err(e) => Err(e.into()) } },
-    };
+    if result.is_err() {
+        reporter.finish_aborted();
+    }
     let closed = ctx.close().await;
     if let Err(error) = &closed {
         tracing::error!(%error, "serial cleanup failed");
