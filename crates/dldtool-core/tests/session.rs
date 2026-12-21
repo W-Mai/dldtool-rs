@@ -55,6 +55,9 @@ impl Transport for Script {
     async fn set_dtr(&mut self, _: bool) -> Result<(), DldError> {
         Ok(())
     }
+    async fn delay_ms(&mut self, _: u32) -> Result<(), DldError> {
+        Ok(())
+    }
 }
 #[tokio::test]
 async fn controller_query_boot_resolution_and_failed_ack_cache() {

@@ -1,6 +1,6 @@
 use super::DldContext;
 use crate::protocol::{CommState, burn_data_timeout_ms};
-use crate::{DldError, ErrCode, MsgType, Transport};
+use crate::{DldError, ErrCode, MsgType, Packet, SerialMode, Transport};
 
 impl<T: Transport> DldContext<T> {
     pub(super) async fn burn_usb_window(
@@ -12,9 +12,10 @@ impl<T: Transport> DldContext<T> {
         let count = data.len().div_ceil(size);
         let (mut next, mut completed, mut notifications) = (0usize, 0usize, 0usize);
         let mut pending = Vec::with_capacity(2);
+        let mut first_sector_sent = false;
         while next < count || !pending.is_empty() {
             self.check_cancelled()?;
-            // The vendor USB serial path has two outstanding sector slots.
+            // The BES RAM programmer uses a two-slot sector pipeline in both UART and USB modes.
             while pending.len() < 2 && next < count {
                 self.check_cancelled()?;
                 let offset = next * size;
@@ -23,13 +24,29 @@ impl<T: Transport> DldContext<T> {
                 payload.extend(crate::crc32(chunk).to_le_bytes());
                 payload.extend((next as u16).to_le_bytes());
                 payload.push(0);
-                self.write_frame(
-                    MsgType::EraseBurnData,
+                let frame = Packet::new_with_checksum_mode(
+                    MsgType::EraseBurnData as u8,
                     0xC1u8.wrapping_add(next as u8),
                     &payload,
-                )
-                .await?;
+                    true,
+                )?
+                .to_bytes();
+                self.transport.write(&frame).await?;
                 self.transport.write(chunk).await?;
+                if !first_sector_sent {
+                    first_sector_sent = true;
+                    // Match vendor delay_xfer_time (0x53e0) after the first sector so the
+                    // target UART/USB DMA handler finishes buffer 0 before buffer 1 arrives.
+                    let xfer_len = (frame.len() + chunk.len()) as u64;
+                    let delay_ms = if self.serial_mode == SerialMode::Usb {
+                        (xfer_len * 8 / 12_000_000 + 1) as u32
+                    } else if self.active_baud > 0 {
+                        ((xfer_len * 10 * 600) / u64::from(self.active_baud) + 3) as u32
+                    } else {
+                        3
+                    };
+                    self.transport.delay_ms(delay_ms.min(50)).await?;
+                }
                 pending.push((next, false));
                 next += 1;
             }

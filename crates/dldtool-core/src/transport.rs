@@ -40,4 +40,7 @@ pub trait Transport {
 
     /// Assert or deassert the DTR control line.
     async fn set_dtr(&mut self, asserted: bool) -> Result<(), DldError>;
+
+    /// Delay for `ms` milliseconds to pace multi-sector transfers on physical serial links.
+    async fn delay_ms(&mut self, ms: u32) -> Result<(), DldError>;
 }

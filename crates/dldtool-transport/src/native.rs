@@ -150,4 +150,10 @@ impl Transport for TokioSerialTransport {
             .write_data_terminal_ready(value)
             .map_err(serial_error)
     }
+    async fn delay_ms(&mut self, ms: u32) -> Result<(), DldError> {
+        if ms > 0 {
+            tokio::time::sleep(Duration::from_millis(ms.into())).await;
+        }
+        Ok(())
+    }
 }

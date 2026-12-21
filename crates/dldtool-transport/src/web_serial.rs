@@ -107,4 +107,7 @@ impl Transport for WebSerialTransport {
             .map(|_| ())
             .map_err(error)
     }
+    async fn delay_ms(&mut self, _: u32) -> Result<(), DldError> {
+        Ok(())
+    }
 }

@@ -112,6 +112,10 @@ impl Transport for LoopbackTransport {
         self.dtr = value;
         Ok(())
     }
+    async fn delay_ms(&mut self, _: u32) -> Result<(), DldError> {
+        self.connected()?;
+        Ok(())
+    }
 }
 #[cfg(test)]
 mod tests {
