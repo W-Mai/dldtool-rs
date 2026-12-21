@@ -288,7 +288,7 @@ impl<T: Transport> DldContext<T> {
         self.request(CommState::BurnFileStart, start, &info).await?;
         self.transition(CommState::BurnData);
         progress(0, data.len());
-        if !security && self.serial_mode == crate::SerialMode::Usb {
+        if !security && (self.serial_mode == crate::SerialMode::Usb || data.len() > sector_size) {
             return self.burn_usb_window(data, progress).await;
         }
         for (index, chunk) in data.chunks(sector_size).enumerate() {

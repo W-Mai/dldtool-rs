@@ -36,16 +36,19 @@ impl<T: Transport> DldContext<T> {
                 if !first_sector_sent {
                     first_sector_sent = true;
                     // Match vendor delay_xfer_time (0x53e0) after the first sector so the
-                    // target UART/USB DMA handler finishes buffer 0 before buffer 1 arrives.
-                    let xfer_len = (frame.len() + chunk.len()) as u64;
-                    let delay_ms = if self.serial_mode == SerialMode::Usb {
-                        (xfer_len * 8 / 12_000_000 + 1) as u32
-                    } else if self.active_baud > 0 {
-                        ((xfer_len * 10 * 600) / u64::from(self.active_baud) + 3) as u32
-                    } else {
-                        3
-                    };
-                    self.transport.delay_ms(delay_ms.min(50)).await?;
+                    // target finishes erasing/burning sector 0 before sector 1 arrives.
+                    if count > 1 {
+                        let xfer_len = (frame.len() + chunk.len()) as u64;
+                        let delay_ms = if self.serial_mode == SerialMode::Usb {
+                            ((xfer_len * 60) / 32_768 + 1) as u32
+                        } else if self.active_baud > 0 {
+                            ((xfer_len * 921_600 * 600) / (32_768 * u64::from(self.active_baud))
+                                + 3) as u32
+                        } else {
+                            603
+                        };
+                        self.transport.delay_ms(delay_ms.min(2_000)).await?;
+                    }
                 }
                 pending.push((next, false));
                 next += 1;
