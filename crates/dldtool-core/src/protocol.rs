@@ -37,6 +37,8 @@ pub enum CommState {
     BurnData = 0x0F,
     CmdDone = 0x10,
     SigStage = 0x11,
+    SecBurnStart = 0x12,
+    SecBurnData = 0x13,
     EfuseCmd = 0x14,
 }
 
@@ -61,6 +63,8 @@ impl CommState {
             0x0F => Some(Self::BurnData),
             0x10 => Some(Self::CmdDone),
             0x11 => Some(Self::SigStage),
+            0x12 => Some(Self::SecBurnStart),
+            0x13 => Some(Self::SecBurnData),
             0x14 => Some(Self::EfuseCmd),
             _ => None,
         }
@@ -121,8 +125,14 @@ pub fn check_msg_hdr(state: CommState, msg_type: u8, msg_len: u8) -> Result<(), 
         (CommState::CodeRun, MsgType::Run) => msg_len <= 0x04,
         (CommState::SigStage, MsgType::SigInfo | MsgType::Sig) => true,
         (CommState::SigStage, MsgType::GetSectorInfo) => msg_len == 1 || msg_len == 9,
-        (CommState::BurnFileStart, MsgType::EraseBurnStart | MsgType::SecRegEraseBurnStart) => true,
-        (CommState::BurnData, MsgType::EraseBurnData | MsgType::SecRegEraseBurnData) => true,
+        (
+            CommState::BurnFileStart | CommState::SecBurnStart,
+            MsgType::EraseBurnStart | MsgType::SecRegEraseBurnStart,
+        ) => true,
+        (
+            CommState::BurnData | CommState::SecBurnData,
+            MsgType::EraseBurnData | MsgType::SecRegEraseBurnData,
+        ) => true,
         (CommState::EraseSector, MsgType::FlashCmd) => true,
         (CommState::EraseChip, MsgType::FlashCmd) => true,
         (CommState::BulkRead, MsgType::BulkRead) => msg_len == 1,
@@ -163,6 +173,8 @@ mod tests {
         assert_eq!(CommState::from_u8(0x01), Some(CommState::SyncInit));
         assert_eq!(CommState::from_u8(0x0C), Some(CommState::PgmSyncStart));
         assert_eq!(CommState::from_u8(0x0F), Some(CommState::BurnData));
+        assert_eq!(CommState::from_u8(0x12), Some(CommState::SecBurnStart));
+        assert_eq!(CommState::from_u8(0x13), Some(CommState::SecBurnData));
         assert_eq!(CommState::from_u8(0x14), Some(CommState::EfuseCmd));
         assert_eq!(CommState::from_u8(0x99), None);
     }

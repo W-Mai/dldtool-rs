@@ -146,6 +146,7 @@ impl DldTool {
         let programmer = ProgrammerBin::parse(&data).map_err(|e| self.fail(e))?;
         let mut lease = self.lease(true)?;
         let result = async {
+            lease.ctx().auto_sector_size = true;
             lease.ctx().run_programmer(&programmer).await?;
             lease.ctx().programmer_sync().await?;
             lease.ctx().programmer_config().await?;
@@ -375,6 +376,7 @@ impl DldTool {
         let mut lease = self.lease(true)?;
         let result = async {
             let ctx = lease.ctx();
+            ctx.auto_sector_size = config.sector_size_kib == 4;
             ctx.sector_size = config.sector_size_kib * 1024;
             if !config.no_sync {
                 ctx.sync_with_rom().await?;

@@ -266,7 +266,7 @@ impl<T: Transport> DldContext<T> {
         progress: &mut dyn FnMut(usize, usize),
     ) -> Result<(), DldError> {
         let len = range(addr, data.len())?;
-        if !matches!(self.sector_size, 4096 | 16384 | 32768 | 65536 | 131072) {
+        if !security && !matches!(self.sector_size, 4096 | 16384 | 32768 | 65536 | 131072) {
             return Err(DldError::Protocol("unsupported sector size".into()));
         }
         let sector_size = if security {
@@ -274,19 +274,29 @@ impl<T: Transport> DldContext<T> {
         } else {
             self.sector_size as usize
         };
-        if data.len().div_ceil(sector_size) > u16::MAX as usize {
+        if !security && data.len().div_ceil(sector_size) > u16::MAX as usize {
             return Err(DldError::from_err_code(ErrCode::SectorSeqOverflow as u8));
         }
-        let (start, kind) = if security {
-            (MsgType::SecRegEraseBurnStart, MsgType::SecRegEraseBurnData)
+        let (start_state, data_state, start, kind) = if security {
+            (
+                CommState::SecBurnStart,
+                CommState::SecBurnData,
+                MsgType::SecRegEraseBurnStart,
+                MsgType::SecRegEraseBurnData,
+            )
         } else {
-            (MsgType::EraseBurnStart, MsgType::EraseBurnData)
+            (
+                CommState::BurnFileStart,
+                CommState::BurnData,
+                MsgType::EraseBurnStart,
+                MsgType::EraseBurnData,
+            )
         };
         let mut info = addr.to_le_bytes().to_vec();
         info.extend(len.to_le_bytes());
         info.extend(if security { 0 } else { self.sector_size }.to_le_bytes());
-        self.request(CommState::BurnFileStart, start, &info).await?;
-        self.transition(CommState::BurnData);
+        self.request(start_state, start, &info).await?;
+        self.transition(data_state);
         progress(0, data.len());
         if !security && (self.serial_mode == crate::SerialMode::Usb || data.len() > sector_size) {
             return self.burn_usb_window(data, progress).await;
@@ -610,6 +620,26 @@ impl<T: Transport> DldContext<T> {
         }
         for command in &commands {
             command.validate()?;
+            if !self.auto_sector_size {
+                let flash_data = match command {
+                    DldCommand::BurnBytes { data, .. } => Some(data),
+                    DldCommand::PreparedImage(image) if !image.security => Some(&image.data),
+                    _ => None,
+                };
+                if flash_data.is_some_and(|data| {
+                    data.len().div_ceil(self.sector_size as usize) > u16::MAX as usize
+                }) {
+                    return Err(DldError::from_err_code(ErrCode::SectorSeqOverflow as u8));
+                }
+            }
+        }
+        if !self.skip_sync {
+            self.sync_with_rom().await?;
+        }
+        self.run_programmer(programmer).await?;
+        self.programmer_sync().await?;
+        self.programmer_config().await?;
+        for command in &commands {
             let flash_data = match command {
                 DldCommand::BurnBytes { data, .. } => Some(data),
                 DldCommand::PreparedImage(image) if !image.security => Some(&image.data),
@@ -621,12 +651,6 @@ impl<T: Transport> DldContext<T> {
                 return Err(DldError::from_err_code(ErrCode::SectorSeqOverflow as u8));
             }
         }
-        if !self.skip_sync {
-            self.sync_with_rom().await?;
-        }
-        self.run_programmer(programmer).await?;
-        self.programmer_sync().await?;
-        self.programmer_config().await?;
         self.preflight_device_commands(&commands)?;
         if self.pgm_rate != self.active_baud {
             self.sys_cmd_set_dld_rate(self.pgm_rate).await?;

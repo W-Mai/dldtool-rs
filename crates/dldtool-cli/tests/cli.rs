@@ -1,6 +1,6 @@
 use clap::Parser;
 use dldtool_cli::{cli::Cli, queue::number, task};
-use dldtool_core::DldCommand as C;
+use dldtool_core::{ChipTarget, DldCommand as C, DualChipMode};
 use std::{path::Path, process::Command};
 fn compile(args: &[&str]) -> anyhow::Result<dldtool_cli::cli::Job> {
     Cli::try_parse_from(std::iter::once("bes-dldtool").chain(args.iter().copied()))?.compile()
@@ -173,11 +173,25 @@ fn malformed_numbers_options_and_overflows_fail() {
 }
 #[test]
 fn task_paths_and_strict_schema() {
-    let text = "[device]\nprogrammer='pgm.bin'\npgm_rate=2000000\n[[task]]\nname='flash'\n[[task.ops]]\nkind='burn'\naddr=4096\nfile='fw.bin'\n";
+    let text = "[device]\nprogrammer='pgm.bin'\npgm_rate=2000000\n[[task]]\nname='flash'\n[[task.ops]]\nkind='burn'\naddr=4096\nfile='fw.bin'\ndual_chip=1\n[[task.ops]]\nkind='set-dual-chip'\nmode=0\n";
     let (pgm, cmds, config) = task::parse(text, "flash", Path::new("nested")).unwrap();
     assert_eq!(pgm, Path::new("nested/pgm.bin"));
     assert_eq!(config.pgm_rate, Some(2000000));
-    assert!(matches!(&cmds[0],C::Burn{file,..} if file==Path::new("nested/fw.bin")));
+    assert!(matches!(
+        &cmds[0],
+        C::ConfigureDualChip {
+            target: ChipTarget::Boot,
+            mode: DualChipMode::Flash
+        }
+    ));
+    assert!(matches!(&cmds[1],C::Burn{file,..} if file==Path::new("nested/fw.bin")));
+    assert!(matches!(
+        &cmds[2],
+        C::ConfigureDualChip {
+            target: ChipTarget::Boot,
+            mode: DualChipMode::Disabled
+        }
+    ));
     assert!(
         task::parse(
             &text.replace("addr=4096", "addr='oops'"),
