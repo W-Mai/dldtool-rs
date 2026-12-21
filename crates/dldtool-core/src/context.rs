@@ -274,6 +274,7 @@ impl<T: Transport> DldContext<T> {
                             DldError::Timeout(_)
                                 | DldError::ChecksumMismatch
                                 | DldError::SeqMismatch { .. }
+                                | DldError::SyncError(_)
                         ) =>
                 {
                     self.transport.flush_input().await?;
@@ -288,29 +289,43 @@ impl<T: Transport> DldContext<T> {
         if sync.msg_type != MsgType::Sync as u8 {
             return Err(DldError::SyncError("expected ROM SYNC".into()));
         }
-        let word = sync
+        let mut word = sync
             .payload
             .first()
             .copied()
             .ok_or_else(|| DldError::SyncError("empty ROM SYNC".into()))?;
+        let mut seq = sync.seq;
         self.secure_boot = matches!(word, 0x55 | 0x57);
-        match word {
-            0 | 0x55 => {
+        if matches!(word, 0 | 0x55) {
+            for _ in 0..32 {
                 self.write_frame(
                     MsgType::Sync,
-                    sync.seq,
+                    seq,
                     &[if self.secure_boot { 0x56 } else { 1 }],
                 )
                 .await?;
                 let reply = self
-                    .matching_reply(MsgType::Sync, sync.seq, self.timeout_ms)
+                    .matching_reply(MsgType::Sync, seq, self.timeout_ms)
                     .await?;
-                if reply.payload.first() != Some(&if self.secure_boot { 0x57 } else { 2 }) {
+                let next_word = reply
+                    .payload
+                    .first()
+                    .copied()
+                    .ok_or_else(|| DldError::SyncError("empty ROM SYNC".into()))?;
+                if next_word == if self.secure_boot { 0x57 } else { 2 } {
+                    word = next_word;
+                    break;
+                } else if matches!(next_word, 0 | 0x55) {
+                    seq = reply.seq;
+                    self.secure_boot = next_word == 0x55;
+                    continue;
+                } else {
                     return Err(DldError::SyncError("invalid ROM confirmation".into()));
                 }
             }
-            2 | 0x57 => {}
-            _ => return Err(DldError::SyncError(format!("unknown sync word {word:#x}"))),
+        }
+        if !matches!(word, 2 | 0x57) {
+            return Err(DldError::SyncError(format!("unknown sync word {word:#x}")));
         }
         self.transition(CommState::SyncConfirmed);
         Ok(())
@@ -333,7 +348,7 @@ impl<T: Transport> DldContext<T> {
         }
         self.programmer_version = u16::from_le_bytes(sync.payload[..2].try_into().unwrap());
         let supported = u32::from_le_bytes(sync.payload[2..6].try_into().unwrap());
-        if self.auto_sector_size && (supported & self.sector_size == 0) {
+        if self.auto_sector_size {
             for candidate in [32_768, 65_536, 16_384, 4_096, 131_072] {
                 if supported & candidate != 0 {
                     self.sector_size = candidate;

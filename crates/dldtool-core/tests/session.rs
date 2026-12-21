@@ -680,10 +680,11 @@ async fn handshake_and_bounded_retries() {
     ));
     assert_eq!(ctx.transport.flushes, 2);
 
-    // When auto_sector_size is enabled and 4KiB is not in the programmer mask,
-    // programmer_sync automatically selects 32KiB (0x8000).
+    // When auto_sector_size is enabled, programmer_sync prefers the vendor default
+    // 32KiB (0x8000) even when 4KiB (0x1000) is also present in the mask (0x0003D000),
+    // because dual-chip NOR flash requires >= 32KiB erase/burn alignment.
     let mut auto_io = Script::default();
-    auto_io.reply(0x60, 0, &[5, 1, 0, 0x80, 0, 0]);
+    auto_io.reply(0x60, 0, &[5, 1, 0, 0xD0, 0x03, 0]);
     let mut auto_ctx = DldContext::new(auto_io);
     auto_ctx.auto_sector_size = true;
     auto_ctx.programmer_sync().await.unwrap();
