@@ -2,6 +2,7 @@ use clap::Parser;
 use dldtool_cli::cli::{Cli, Job};
 use dldtool_core::SerialMode;
 use std::process::Command;
+static SPAWN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 fn parse(args: &[&str]) -> anyhow::Result<Job> {
     Cli::try_parse_from(
         ["bes-dldtool", "legacy", "6", "unused", "pgm.bin"]
@@ -69,8 +70,9 @@ fn vendor_update_form_and_single_address_compatibility_are_distinct() {
     assert!(parse(&["--u4", "16/2"]).is_err());
 }
 
-#[test]
-fn unsupported_write_address_is_explicit_and_verbose_alias_is_effective() {
+#[tokio::test]
+async fn unsupported_write_address_is_explicit_and_verbose_alias_is_effective() {
+    let _guard = SPAWN_LOCK.lock().await;
     let bin = env!("CARGO_BIN_EXE_bes-dldtool");
     let out = Command::new(bin)
         .args(["--waddr", "legacy", "6", "/no-port", "missing.bin"])
@@ -95,21 +97,18 @@ fn unsupported_write_address_is_explicit_and_verbose_alias_is_effective() {
 
 #[cfg(target_os = "linux")]
 mod pty {
+    use super::SPAWN_LOCK;
     use dldtool_core::{BOOT_MAGIC_NUMBER, Packet, ProgrammerBin, crc32};
     use std::{
         os::unix::fs::OpenOptionsExt,
         path::PathBuf,
         process::Stdio,
-        sync::{
-            Mutex,
-            atomic::{AtomicUsize, Ordering},
-        },
+        sync::atomic::{AtomicUsize, Ordering},
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_serial::{SerialPort, SerialStream};
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-    static PTY_LOCK: Mutex<()> = Mutex::new(());
     struct Files(PathBuf);
     impl Files {
         fn new() -> Self {
@@ -137,7 +136,6 @@ mod pty {
         }
     }
     fn pair() -> (SerialStream, std::fs::File, String) {
-        let _guard = PTY_LOCK.lock().unwrap();
         let (master, mut slave) = SerialStream::pair().unwrap();
         slave.set_exclusive(false).unwrap();
         let name = slave.name().unwrap();
@@ -202,6 +200,7 @@ mod pty {
     }
     #[tokio::test]
     async fn layout_override_and_return_to_default_baud_are_sent_by_cli() {
+        let _guard = SPAWN_LOCK.lock().await;
         let files = Files::new();
         let mut bytes = vec![0; 0x128];
         bytes[..4].copy_from_slice(&BOOT_MAGIC_NUMBER.to_le_bytes());
@@ -247,6 +246,7 @@ mod pty {
     }
     #[tokio::test]
     async fn forced_usb_sends_two_sectors_before_ack_and_accepts_out_of_order_ack() {
+        let _guard = SPAWN_LOCK.lock().await;
         let files = Files::new();
         let pgm = files.write(
             "pgm.bin",

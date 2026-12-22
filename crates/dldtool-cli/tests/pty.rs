@@ -4,23 +4,19 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     process::Stdio,
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_serial::{SerialPort, SerialStream};
 static NEXT_FIXTURE_ID: AtomicUsize = AtomicUsize::new(0);
-static PTY_ALLOC_LOCK: Mutex<()> = Mutex::new(());
+static PTY_SESSION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn allocate_pty() -> (SerialStream, std::fs::File, String) {
-    let _guard = PTY_ALLOC_LOCK.lock().unwrap();
     let (device, mut held_slave) = SerialStream::pair().unwrap();
     held_slave.set_exclusive(false).unwrap();
     let port = held_slave.name().unwrap();
-    // Keep the PTY alive with O_CLOEXEC so concurrent child processes do not inherit the slave fd.
+    // Keep the PTY alive with O_CLOEXEC so child processes do not inherit the slave fd.
     let slave_lifetime = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -117,6 +113,7 @@ async fn assert_ramrun_session(
     read_memory: bool,
     finalizer: Option<u8>,
 ) {
+    let _session_guard = PTY_SESSION_LOCK.lock().await;
     let fixture = Fixture::new("dldtool-cli");
     let path = fixture.0.join("programmer.bin");
     std::fs::write(
@@ -186,6 +183,7 @@ async fn assert_ramrun_session(
 
 #[tokio::test]
 async fn executable_queries_flash_and_sector_info_through_a_real_pty() {
+    let _session_guard = PTY_SESSION_LOCK.lock().await;
     let fixture = Fixture::new("dldtool-cli-info");
     let path = fixture.0.join("programmer.bin");
     std::fs::write(

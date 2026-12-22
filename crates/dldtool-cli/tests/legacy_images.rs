@@ -4,8 +4,10 @@ use dldtool_core::{BOOT_MAGIC_NUMBER, DldCommand as C, LegacyImage, MagicWrite};
 use std::{
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 fn parse(args: &[&str]) -> Vec<C> {
     Cli::try_parse_from(
         ["bes-dldtool", "legacy", "1", "unused", "pgm.bin"]
@@ -27,8 +29,9 @@ struct Files(PathBuf);
 impl Files {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "dldtool-images-{}-{}",
+            "dldtool-images-{}-{}-{}",
             std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
