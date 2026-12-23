@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/W-Mai/dldtool-rs"
@@ -18,8 +18,8 @@ rust-version = "1.85"
 keywords = ["bes", "firmware", "flasher", "serial", "embedded"]
 
 [workspace.dependencies]
-dldtool-core = { version = "1.0.0", path = "crates/dldtool-core" }
-dldtool-transport = { version = "1.0.0", path = "crates/dldtool-transport" }
+dldtool-core = { version = "1.0.1", path = "crates/dldtool-core" }
+dldtool-transport = { version = "1.0.1", path = "crates/dldtool-transport" }
 
 [profile.release]
 opt-level = "z"

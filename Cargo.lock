@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "dldtool-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "dldtool-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "crc32fast",
@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "dldtool-transport"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "dldtool-core",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "dldtool-wasm"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "console_error_panic_hook",
  "dldtool-core",
@@ -906,4 +906,4 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.0.0"
+version = "1.0.1"

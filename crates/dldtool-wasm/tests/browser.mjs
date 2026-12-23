@@ -116,7 +116,7 @@ function selectDevice(device) {
 
 test('generated WASM API performs a complete flash with baud reopen and progress',async()=>{
   const device=new Device(); selectDevice(device); const tool=new DldTool();
-  assert.equal(is_web_serial_supported(),true); assert.equal(get_version(),'1.0.0');
+  assert.equal(is_web_serial_supported(),true); assert.equal(get_version(),'1.0.1');
   const info=programmer_info(programmer()); assert.equal(info.code_address,0x0410061c); assert.equal(info.code_len,8);
   await tool.connect(921600);
   const image=new Uint8Array(4101).fill(0xa5); const progress=[];
