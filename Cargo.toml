@@ -5,6 +5,7 @@ members = [
     "crates/dldtool-transport",
     "crates/dldtool-cli",
     "crates/dldtool-wasm",
+    "xtask",
 ]
 
 [workspace.package]
@@ -12,6 +13,13 @@ version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/W-Mai/dldtool-rs"
+readme = "README.md"
+rust-version = "1.85"
+keywords = ["bes", "firmware", "flasher", "serial", "embedded"]
+
+[workspace.dependencies]
+dldtool-core = { version = "1.0.0", path = "crates/dldtool-core" }
+dldtool-transport = { version = "1.0.0", path = "crates/dldtool-transport" }
 
 [profile.release]
 opt-level = "z"

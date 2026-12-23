@@ -4,10 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories = ["asynchronous", "hardware-support", "wasm"]
+exclude = ["tests/*.mjs"]
 description = "BES dldtool transport backends: Native serial, channel loopback, and Web Serial"
 
 [dependencies]
-dldtool-core = { path = "../dldtool-core" }
+dldtool-core.workspace = true
 async-trait = "0.1"
 thiserror = "2"
 

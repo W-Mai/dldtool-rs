@@ -4,24 +4,21 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+rust-version.workspace = true
+publish = false
 description = "BES dldtool WebAssembly interface via wasm-bindgen and Web Serial API"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-dldtool-core = { path = "../dldtool-core" }
-dldtool-transport = { path = "../dldtool-transport" }
+dldtool-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dldtool-transport.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = [
-    "Serial",
-    "SerialPort",
-    "SerialOptions",
-    "Navigator",
-    "Window",
-] }
-serde = { version = "1", features = ["derive"] }
 serde-wasm-bindgen = "0.6"
 console_error_panic_hook = "0.1"

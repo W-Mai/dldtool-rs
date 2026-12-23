@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories = ["command-line-utilities", "hardware-support", "embedded"]
 description = "BES dldtool command-line interface and TOML task runner"
 
 [[bin]]
@@ -11,8 +15,8 @@ name = "bes-dldtool"
 path = "src/main.rs"
 
 [dependencies]
-dldtool-core = { path = "../dldtool-core" }
-dldtool-transport = { path = "../dldtool-transport" }
+dldtool-core.workspace = true
+dldtool-transport.workspace = true
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 tokio = { version = "1", default-features = false, features = ["rt", "macros", "signal", "time", "io-util", "sync"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }

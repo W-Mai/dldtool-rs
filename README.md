@@ -290,6 +290,28 @@ Run the full verification suite locally (formatting, unit/integration/PTY tests,
 sh tests/check.sh
 ```
 
+### Publishing to crates.io (`cargo xtask`)
+
+The workspace publishes three crates in topological dependency order (`dldtool-core` → `dldtool-transport` → `dldtool-cli`, providing the `bes-dldtool` binary). `dldtool-wasm` (`publish = false`) is distributed as a prebuilt browser bundle via [GitHub Releases](https://github.com/W-Mai/dldtool-rs/releases), and `xtask` (`publish = false`) is an internal workspace tool.
+
+```sh
+# Inspect workspace version, publish order, git state, and live crates.io status
+cargo xtask plan
+
+# Validate manifest invariants, LICENSE/README packaging, fmt, Clippy, tests, and package dry-runs
+cargo xtask check
+
+# Preview or apply a workspace version bump across Cargo.toml and Cargo.lock
+cargo xtask bump 1.0.1 --dry-run
+cargo xtask bump 1.0.1
+
+# Safe dry-run of the full publish sequence (default; does not upload anything)
+cargo xtask publish
+
+# Execute ordered crates.io publishing with sparse-index propagation waits
+cargo xtask publish --execute
+```
+
 ### GitHub Actions Workflows
 
 - **Continuous Integration (`.github/workflows/ci.yml`)**: Runs on every push and pull request across Ubuntu, macOS, and Windows, plus the WebAssembly browser test suite on Node.js.
